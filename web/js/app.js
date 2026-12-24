@@ -1015,11 +1015,6 @@ async function handleSealSubmit(event) {
   }
 
   const state = controller.getState();
-  if (state.pending) {
-    setWriterFeedback('No se pudo guardar el texto en espera antes de sellar. Tu texto sigue visible.', true);
-    setWriterBusy(false);
-    return;
-  }
   if (!hasVisibleContent(state.visible) && !state.hasDraft) {
     setWriterFeedback('Escribí algo o esperá a que haya texto guardado detrás para sellar.', true);
     setWriterBusy(false);
