@@ -16,7 +16,13 @@ Elegí uno de tus tres libros, escribí a tu ritmo y sellá tus pensamientos par
 
 ## Descargar
 
-Consultá las [versiones disponibles en GitHub](https://github.com/Vesubius/el-portico/releases). Si hay una versión para Linux publicada, descargá el paquete correspondiente.
+Consultá las [versiones disponibles en GitHub](https://github.com/Vesubius/el-portico/releases). Elegí un archivo según tu sistema (PC Intel/AMD de 64 bits):
+
+- **Windows 10/11:** descargá el instalador `.exe`. Las compilaciones de prueba no están firmadas; verificá el origen y el SHA-256 antes de ejecutarlas. Para desbloquear el diario en Windows podés pegar el código de recuperación; el selector de archivo recordado es por ahora exclusivo de Linux.
+- **Debian/Ubuntu:** `sudo apt install ./archivo.deb`. **Fedora:** `sudo dnf install ./archivo.rpm`. Sustituí `archivo` por el nombre descargado.
+- **Omarchy/Arch y otras distribuciones compatibles:** descargá la `.AppImage` y `install-linux.sh` en la misma carpeta. Ejecutá `sh install-linux.sh ./archivo.AppImage` para agregarla al lanzador de tu usuario sin `sudo`. La compatibilidad depende del sistema; no se garantiza en todas las versiones de Linux.
+
+Usá únicamente los formatos que figuren en los archivos adjuntos de la release. Para comparar un archivo con `SHA256SUMS`, usá `sha256sum archivo` en Linux o `Get-FileHash .\archivo.exe -Algorithm SHA256` en PowerShell.
 
 También podés descargar y compilar el código fuente. Necesitás Rust, Cargo y las dependencias de sistema de Tauri para Linux.
 
