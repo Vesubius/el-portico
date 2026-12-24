@@ -12,8 +12,10 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 static DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -113,6 +115,7 @@ struct FakeBackend {
     next_uid: usize,
     offline: bool,
     firestore_offline: bool,
+    expires_in: String,
 }
 
 impl FakeBackend {
@@ -123,6 +126,7 @@ impl FakeBackend {
             next_uid: 1,
             offline: false,
             firestore_offline: false,
+            expires_in: "3600".to_string(),
         }
     }
 
@@ -165,7 +169,7 @@ impl FakeBackend {
                 "refreshToken": user.refresh_token,
                 "localId": user.uid,
                 "email": user.email,
-                "expiresIn": "3600"
+                "expiresIn": self.expires_in.clone()
             });
             self.users.push(user);
             return Ok(resp(200, response));
@@ -191,7 +195,7 @@ impl FakeBackend {
                     "refreshToken": user.refresh_token,
                     "localId": user.uid,
                     "email": user.email,
-                    "expiresIn": "3600"
+                    "expiresIn": self.expires_in.clone()
                 }),
             ));
         }
@@ -221,7 +225,7 @@ impl FakeBackend {
                     "id_token": user.id_token,
                     "refresh_token": user.refresh_token,
                     "user_id": user.uid,
-                    "expires_in": "3600"
+                    "expires_in": self.expires_in.clone()
                 }),
             ));
         }
@@ -444,6 +448,57 @@ fn firebase_defaults_and_isolated_overrides_resolve_without_network() {
     assert_eq!(explicit.auth_base, "http://127.0.0.1:9999/v1");
     assert_eq!(explicit.token_url, "http://127.0.0.1:9999/token");
     assert_eq!(explicit.firestore_base, "http://127.0.0.1:9998/v1");
+}
+
+/// Wraps a transport and pauses the first request whose URL contains `pattern`.
+/// Lets tests deterministically interleave a local mutation with a sync or
+/// token-refresh network call.
+struct GateTransport {
+    inner: Arc<FakeTransport>,
+    pattern: String,
+    hit_tx: mpsc::Sender<()>,
+    release_rx: Mutex<mpsc::Receiver<()>>,
+    fired: AtomicBool,
+}
+
+impl HttpTransport for GateTransport {
+    fn request(
+        &self,
+        method: &str,
+        url: &str,
+        bearer: Option<&str>,
+        body: Option<RequestBody>,
+    ) -> Result<HttpResponse> {
+        if url.contains(&self.pattern) && !self.fired.swap(true, Ordering::SeqCst) {
+            let _ = self.hit_tx.send(());
+            let _ = self.release_rx.lock().unwrap().recv();
+        }
+        self.inner.request(method, url, bearer, body)
+    }
+}
+
+fn gated_service(
+    dir: &TestDir,
+    backend: Arc<Mutex<FakeBackend>>,
+    pattern: &str,
+) -> (Arc<JournalService>, mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let inner = backend_transport(backend);
+    let (hit_tx, hit_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let gate = Arc::new(GateTransport {
+        inner,
+        pattern: pattern.to_string(),
+        hit_tx,
+        release_rx: Mutex::new(release_rx),
+        fired: AtomicBool::new(false),
+    });
+    let transport: Arc<dyn HttpTransport> = gate;
+    let service = Arc::new(JournalService::new(
+        Storage::new(dir.path.join("accounts")),
+        transport,
+        config(),
+    ));
+    (service, hit_rx, release_tx)
 }
 
 fn config() -> FirebaseConfig {
@@ -1122,6 +1177,152 @@ fn sync_is_isolated_per_account_and_survives_offline_failure() {
     ok(&svc_a, "sync", json!({}));
     assert_eq!(ok(&svc_a, "list_entries", json!({"bookId": "sombra"}))["entries"][0]["outside"], "de uno");
     assert_eq!(ok(&svc_b, "list_entries", json!({"bookId": "sombra"}))["entries"], json!([]));
+}
+
+#[test]
+fn sync_does_not_overwrite_newer_local_draft_after_network_wait() {
+    let backend = Arc::new(Mutex::new(FakeBackend::new()));
+
+    let dir_a = TestDir::new();
+    let svc_a = make_service(&dir_a, backend_transport(backend.clone()));
+    let key = setup_account(&svc_a, "race@example.com", "secret1");
+    ok(&svc_a, "stash", json!({"bookId": "virtud", "fragmentId": "a1", "outside": "uno", "inside": "i"}));
+    ok(&svc_a, "sync", json!({}));
+
+    // Device B pulls A's first draft.
+    let dir_b = TestDir::new();
+    let svc_b = make_service(&dir_b, backend_transport(backend.clone()));
+    unlock_existing(&svc_b, "race@example.com", "secret1", &key);
+    ok(&svc_b, "sync", json!({}));
+    assert_eq!(ok(&svc_b, "has_draft", json!({"bookId": "virtud"}))["hasDraft"], true);
+
+    // A makes a second version remotely; B still has the older draft locally.
+    ok(&svc_a, "stash", json!({"bookId": "virtud", "fragmentId": "a2", "outside": "remoto-dos", "inside": "i2"}));
+    ok(&svc_a, "sync", json!({}));
+
+    // B starts syncing; pause at the draft GET so a local stash lands while the
+    // network response is in flight.
+    let (svc_gate, hit_rx, release_tx) =
+        gated_service(&dir_b, backend.clone(), "encrypted_drafts/virtud");
+    unlock_existing(&svc_gate, "race@example.com", "secret1", &key);
+    let sync_handle = {
+        let service = svc_gate.clone();
+        thread::spawn(move || service.handle("sync", json!({})))
+    };
+    hit_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("sync reached the draft GET");
+    thread::sleep(Duration::from_millis(3));
+    ok(
+        &svc_gate,
+        "stash",
+        json!({"bookId": "virtud", "fragmentId": "b3", "outside": "local-tres", "inside": "i3"}),
+    );
+    release_tx.send(()).unwrap();
+    sync_handle.join().unwrap().expect("sync should finish cleanly");
+
+    // The newer local stash must survive and seal with its content, not be
+    // replaced by the older remote draft response.
+    assert_eq!(ok(&svc_gate, "has_draft", json!({"bookId": "virtud"}))["hasDraft"], true);
+    ok(
+        &svc_gate,
+        "seal_now",
+        json!({"bookId": "virtud", "fragmentId": "b-final", "outside": "final-local", "inside": ""}),
+    );
+    let entries = ok(&svc_gate, "list_entries", json!({"bookId": "virtud"}));
+    let outside = entries["entries"][0]["outside"].as_str().unwrap();
+    assert!(outside.contains("local-tres"), "{outside}");
+    assert!(!outside.contains("remoto-dos"), "{outside}");
+}
+
+#[test]
+fn token_refresh_does_not_overwrite_new_session_after_account_switch() {
+    let backend = Arc::new(Mutex::new(FakeBackend::new()));
+    // Force refresh on the next sync (expires_at is within the refresh window).
+    backend.lock().unwrap().expires_in = "1".to_string();
+    let dir = TestDir::new();
+    let (svc, hit_rx, release_tx) = gated_service(&dir, backend.clone(), "http://mock/token");
+    let key = setup_account(&svc, "old@example.com", "secret1");
+
+    let sync_handle = {
+        let service = svc.clone();
+        thread::spawn(move || service.handle("sync", json!({})))
+    };
+    hit_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("sync requested a token refresh");
+
+    // While the old account's refresh is in flight, switch accounts.
+    ok(&svc, "sign_out", json!({}));
+    ok(&svc, "sign_up", json!({"email": "new@example.com", "password": "secret2"}));
+    assert_eq!(ok(&svc, "state", json!({}))["email"], "new@example.com");
+
+    release_tx.send(()).unwrap();
+    let result = sync_handle.join().unwrap();
+    let err = result.expect_err("old refresh must not complete after account switch");
+    assert_eq!(err.code, "auth_failed");
+    let state = ok(&svc, "state", json!({}));
+    assert_eq!(state["email"], "new@example.com");
+    assert_eq!(state["signedIn"], true);
+    assert_eq!(state["unlocked"], false);
+
+    // The new session was not replaced by the old account tokens.
+    ok(&svc, "sign_in", json!({"email": "old@example.com", "password": "secret1"}));
+    assert_eq!(ok(&svc, "state", json!({}))["email"], "old@example.com");
+    ok(&svc, "unlock", json!({"recoveryKey": key}));
+    assert_eq!(ok(&svc, "state", json!({}))["unlocked"], true);
+}
+
+#[test]
+fn seal_now_resolves_for_reader_flow_and_keeps_session_alive() {
+    let dir = TestDir::new();
+    let backend = Arc::new(Mutex::new(FakeBackend::new()));
+    let transport = backend_transport(backend);
+    let svc = make_service(&dir, transport);
+    let _key = setup_account(&svc, "reader-flow@example.com", "secret1");
+
+    ok(
+        &svc,
+        "stash",
+        json!({"bookId": "sombra", "fragmentId": "f1", "outside": "Primero", "inside": "Detras"}),
+    );
+    let sealed = ok(
+        &svc,
+        "seal_now",
+        json!({"bookId": "sombra", "fragmentId": "f2", "outside": "Segundo", "inside": "Dentro"}),
+    );
+    assert_eq!(sealed, json!({}));
+
+    // seal_now returns {} instead of terminating: session stays alive and the
+    // reader can immediately load the newly sealed immutable entry.
+    let state = ok(&svc, "state", json!({}));
+    assert_eq!(state["signedIn"], true);
+    assert_eq!(state["unlocked"], true);
+    assert_eq!(ok(&svc, "has_draft", json!({"bookId": "sombra"}))["hasDraft"], false);
+    let entries = ok(&svc, "list_entries", json!({"bookId": "sombra"}));
+    let list = entries["entries"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["outside"], "Primero\n\nSegundo");
+    assert_eq!(list[0]["inside"], "Detras\n\nDentro");
+
+    // The service keeps working after sealing: a second sheet can be written,
+    // sealed and read in the same running session.
+    ok(
+        &svc,
+        "stash",
+        json!({"bookId": "virtud", "fragmentId": "v1", "outside": "Otra", "inside": ""}),
+    );
+    assert_eq!(
+        ok(
+            &svc,
+            "seal_now",
+            json!({"bookId": "virtud", "fragmentId": "v2", "outside": "Hoja", "inside": ""}),
+        ),
+        json!({})
+    );
+    let virtud = ok(&svc, "list_entries", json!({"bookId": "virtud"}));
+    assert_eq!(virtud["entries"][0]["outside"], "Otra\n\nHoja");
+    assert_eq!(ok(&svc, "state", json!({}))["unlocked"], true);
 }
 
 // ---------------------------------------------------------------------------

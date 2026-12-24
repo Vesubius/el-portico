@@ -10,6 +10,11 @@ const read = (...parts) => readFileSync(join(webRoot, ...parts), 'utf8');
 
 const ALLOWED_ACTIONS = new Set([
   'state',
+  'remembered_email',
+  'recovery_file',
+  'choose_recovery_file',
+  'forget_recovery_file',
+  'unlock_recovery_file',
   'sign_up',
   'sign_in',
   'create_key',
@@ -25,7 +30,7 @@ const ALLOWED_ACTIONS = new Set([
 ]);
 
 test('frontend source uses only the documented journal actions', () => {
-  const app = read('js', 'app.js');
+  const app = read('js', 'app.js') + read('js', 'prefs.js');
   const used = new Set();
   for (const match of app.matchAll(/bridge\.call\(\s*['"]([a-z_]+)['"]/g)) {
     used.add(match[1]);
@@ -42,7 +47,7 @@ test('frontend source uses only the documented journal actions', () => {
 });
 
 test('frontend code never logs secrets or keeps data in browser storage', () => {
-  for (const file of ['js/app.js', 'js/bridge.js', 'js/draft.js', 'js/model.js']) {
+  for (const file of ['js/app.js', 'js/bridge.js', 'js/draft.js', 'js/model.js', 'js/prefs.js']) {
     const source = read(file);
     assert.doesNotMatch(source, /console\s*\./, `${file} must not log`);
     assert.doesNotMatch(source, /\blocalStorage\b|\bsessionStorage\b/, `${file} must not use browser storage`);
@@ -81,6 +86,28 @@ test('pending captured text is rendered as a read-only view separate from fresh 
   assert.doesNotMatch(pendingMarkup, /<(input|textarea)\b/, 'pending captured text must not be editable');
   assert.match(app, /Guardando detrás de la hoja/);
   assert.match(app, /No se pudo guardar este texto/);
+});
+
+test('sealing a sheet returns to reader and loads entries without closing the desktop app', () => {
+  const index = read('index.html');
+  const bridge = read('bridge.md');
+  const app = read('js', 'app.js');
+
+  assert.doesNotMatch(index, /cierra el programa/i);
+  assert.match(index, /vuelve a la lectura/i);
+  assert.doesNotMatch(bridge, /process exits|closes the application|app\.exit/i);
+  assert.match(bridge, /Result: `\{\}`/);
+
+  const start = app.indexOf('async function handleSealSubmit');
+  assert.ok(start > 0, 'handleSealSubmit must exist');
+  const end = app.indexOf('/* ---------- Rename ----------', start);
+  const body = app.slice(start, end > start ? end : undefined);
+  const sealCall = body.indexOf("bridge.call('seal_now'");
+  const reader = body.indexOf("applyViewDom('reader')", sealCall);
+  const load = body.indexOf('loadEntries(bookId, { selectLast: true })', sealCall);
+  assert.ok(sealCall > 0, 'seal handler must call seal_now');
+  assert.ok(reader > sealCall, 'reader view must be restored after seal_now resolves');
+  assert.ok(load > reader, 'sealed entries must be reloaded after returning to reader');
 });
 
 test('user account and independent key recovery UX are present', () => {

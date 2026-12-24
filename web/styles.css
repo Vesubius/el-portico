@@ -126,6 +126,7 @@ textarea:focus-visible,
   margin: 0 auto 14px;
   color: var(--rust-bright);
 }
+.center-arch img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .center-arch svg {
   display: block;
   width: 100%;
@@ -292,6 +293,12 @@ textarea:focus-visible,
   color: var(--steel);
 }
 .check-field input { margin-top: 2px; accent-color: var(--rust); }
+.auth-check { margin: 0; }
+.recovery-file-block { margin: 20px auto; max-width: 440px; border-top: 1px solid var(--rule); }
+.file-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.file-current, .file-feedback { overflow-wrap: anywhere; }
+.file-feedback.is-error { color: var(--error); }
+.file-feedback:empty { margin: 0; }
 .recovery-key {
   margin: 16px auto;
   padding: 16px;
@@ -706,6 +713,8 @@ textarea:focus-visible,
   line-height: 1.1;
   letter-spacing: .01em;
 }
+.chamber-head h2.writer-heading { overflow-wrap: anywhere; }
+.writer-book-name { color: var(--rust-bright); }
 .chamber-sub {
   margin: 0;
   font-family: var(--mono);

@@ -1,5 +1,11 @@
 # El pórtico
 
+Diario personal para Omarchy. Elegí uno de tus tres libros, escribí a tu ritmo y tocá **Sellar ahora** para volver a leer la página sin poder modificarla. El título de la hoja muestra en qué libro estás escribiendo, incluso si lo renombraste.
+
+![Escritura en un libro renombrado, con texto ficticio](docs/images/escritor.png)
+
+[Guía de uso con capturas](docs/uso.md): cómo abrir el diario, guardar la clave de recuperación, renombrar libros y leer las hojas selladas. Las imágenes usan datos ficticios.
+
 Desktop stoic journal built with Rust/Tauri, Firebase Auth/Firestore and
 client-side encryption. The frontend lives in `web/` and talks to the native
 backend through the single Tauri command documented in `web/bridge.md`:
@@ -25,11 +31,13 @@ logs.
   cleared after a durable seal.
 - **S3** — `seal_now` atomically appends the final fragment, persists the
   combined immutable entry (durable create-only write with fsync), then
-  durably clears the book draft to an encrypted tombstone, then the Tauri
-  command calls `app.exit(0)`. Failure rejects without exiting and leaves the
-  draft intact. Repeating the same `bookId` + `fragmentId` never duplicates an
-  entry. `list_entries` returns chronological entries with ISO-8601
-  `createdAt`; there is no update/delete action for entries.
+  durably clears the book draft to an encrypted tombstone and resolves `{}`
+  without closing the application. Failure rejects and leaves the draft
+  intact. The frontend then clears its editor, returns to the reader and loads
+  the entries with the newest sealed sheet selected; the sealed sheet is shown
+  read-only (`vuelve a la lectura`). Repeating the same `bookId` + `fragmentId`
+  never duplicates an entry. `list_entries` returns chronological entries with
+  ISO-8601 `createdAt`; there is no update/delete action for entries.
   `seal_now` combines non-blank fragments per field with `"\n\n"`, storing
   `Sin anotar.` when one side is empty (matches the visual source).
 - **S4** — Firebase Auth REST (email/password, in-memory ID/refresh tokens) and
@@ -39,12 +47,25 @@ logs.
   owned, returned once by `create_key`, never stored on disk or sent to
   Firebase, and verifies/unlocks the vault independently of Firebase account
   recovery.
+- Tauri window configuration enables `app.withGlobalTauri` so the frontend
+  bridge can call `window.__TAURI__.core.invoke('journal', ...)` exactly as
+  documented in `web/bridge.md`. The app also sets a restrictive local-only
+  CSP: local `'self'` scripts/styles/fonts, `data:` images only, no external
+  origins and no `unsafe-inline`/`unsafe-eval`; `connect-src` is limited to
+  Tauri IPC (`ipc: http://ipc.localhost`). The webview makes no network calls;
+  Firebase Auth/Firestore networking happens in native Rust.
 - Local-first storage under the platform app data directory:
   `accounts/<uid>/meta.enc`, `accounts/<uid>/drafts/<bookId>.enc`,
   `accounts/<uid>/entries/<bookId>/<entryId>.enc`. Writes use private file
   permissions where supported, temp file + fsync + atomic rename for
   replaceable records, and temp file + fsync + atomic hard-link create-new for
   immutable entries.
+
+### Optional local sign-in and recovery preferences
+
+`preferences.json` beside `accounts/` can hold the last opted-in email and a recovery file path per authenticated UID. These preferences are local, not synced or encrypted (private mode `0600` on Unix). Never put a secret in the filename. Choosing a file explicitly opts into remembering both the email and path. No password, session, token, file content or key is saved by this feature. The independent export the user chose to download **does** contain the key; protect it.
+
+On Linux the native picker uses `/usr/bin/zenity`. If unavailable, manual unlock remains available. Only **Confirmar y desbloquear** opens the file, accepting regular UTF-8 text up to 64 KiB with one recovery code on its own line; on Unix select the file itself, not a symlink. Reselecting, cancelling or forgetting never overwrites the journal or deletes the export. See [Guía de uso](docs/uso.md#entrar-sin-volver-a-escribir-el-código-largo).
 
 ### Cryptography and audited libraries
 
@@ -177,9 +198,12 @@ cargo test --test backend
 Run from `el-portico/src-tauri` with the project-local toolchain env above:
 
 ```bash
-cargo test --test backend        # S2-S4 backend behavior, crypto, storage, sync, account isolation
+cargo test                       # all Rust suites, including remember_file and local_mock_seal_read
+cargo test --test backend        # S2-S4 backend behavior, crypto, storage, sync, account isolation, races
 cargo test --test http_transport # production reqwest/rustls JSON + form transport against localhost
+cargo test --test config         # withGlobalTauri + restrictive local-only CSP with Tauri IPC
 cargo check --all-targets        # lib, Tauri binary, tests
+cargo build                      # native binary with embedded web assets
 ```
 
 Behavior tests use fake transports and temporary directories under the system

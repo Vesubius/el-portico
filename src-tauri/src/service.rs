@@ -1,4 +1,5 @@
 use crate::auth::{AuthClient, AuthSession, FirebaseConfig};
+use crate::chooser::{RecoveryFileChooser, UnsupportedFileChooser};
 use crate::crypto::{self, derive_vault_key, generate_recovery_key, parse_recovery_key, Envelope, VaultKey};
 use crate::error::{AppError, Result};
 use crate::firestore::FirestoreClient;
@@ -15,15 +16,25 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod remembered;
+
 pub struct JournalService {
     pub(crate) storage: Storage,
     pub(crate) transport: Arc<dyn HttpTransport>,
     pub(crate) config: FirebaseConfig,
     pub(crate) state: Mutex<ServiceState>,
+    /// Serializes local read-modify-write vault operations. Never held across
+    /// network calls; sync re-checks the current local record under this lock
+    /// before writing anything it fetched from Firestore.
+    vault_lock: Mutex<()>,
+    /// Serializes sync runs so two local syncs cannot interleave remote writes.
+    sync_lock: Mutex<()>,
+    chooser: Arc<dyn RecoveryFileChooser>,
 }
 
 #[derive(Default)]
 pub(crate) struct ServiceState {
+    session_epoch: u64,
     pub(crate) session: Option<AuthSession>,
     pub(crate) unlocked: Option<UnlockedAccount>,
 }
@@ -38,6 +49,8 @@ pub(crate) struct UnlockedAccount {
 struct CredentialsPayload {
     email: String,
     password: String,
+    #[serde(rename = "rememberEmail")]
+    remember_email: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -82,17 +95,40 @@ impl JournalService {
         transport: Arc<dyn HttpTransport>,
         config: FirebaseConfig,
     ) -> Self {
+        Self::with_chooser(
+            storage,
+            transport,
+            config,
+            Arc::new(UnsupportedFileChooser),
+        )
+    }
+
+    pub fn with_chooser(
+        storage: Storage,
+        transport: Arc<dyn HttpTransport>,
+        config: FirebaseConfig,
+        chooser: Arc<dyn RecoveryFileChooser>,
+    ) -> Self {
         Self {
             storage,
             transport,
             config,
             state: Mutex::new(ServiceState::default()),
+            vault_lock: Mutex::new(()),
+            sync_lock: Mutex::new(()),
+            chooser,
         }
+    }
+
+    fn lock_vault(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.vault_lock.lock().unwrap()
     }
 
     pub fn handle(&self, action: &str, payload: Value) -> Result<Value> {
         match action {
             "state" => self.state_view(),
+            "remembered_email" | "recovery_file" | "choose_recovery_file" | "forget_recovery_file"
+            | "unlock_recovery_file" => self.remembered_action(action, payload),
             "sign_up" => self.sign_up(payload),
             "sign_in" => self.sign_in(payload),
             "create_key" => self.create_key(payload),
@@ -146,24 +182,34 @@ impl JournalService {
     }
 
     fn current_session_with_refresh(&self) -> Result<AuthSession> {
-        let session = self.require_session()?;
-        if !session.is_near_expiry() {
-            return Ok(session);
+        let snapshot = self.require_session()?;
+        if !snapshot.is_near_expiry() {
+            return Ok(snapshot);
         }
         let refreshed = self
             .auth_client()
-            .refresh(&session.refresh_token, session.email.as_deref())?;
-        if refreshed.uid != session.uid {
+            .refresh(&snapshot.refresh_token, snapshot.email.as_deref())?;
+        if refreshed.uid != snapshot.uid {
             return Err(AppError::new(
                 "auth_failed",
                 "Firebase devolvió una cuenta distinta al refrescar la sesión.",
             ));
         }
         let mut guard = self.state.lock().unwrap();
-        if let Some(current) = guard.session.as_mut() {
-            *current = refreshed.clone();
+        match guard.session.as_mut() {
+            Some(current)
+                if current.uid == snapshot.uid
+                    && current.refresh_token == snapshot.refresh_token
+                    && current.id_token == snapshot.id_token =>
+            {
+                *current = refreshed.clone();
+                Ok(refreshed)
+            }
+            _ => Err(AppError::new(
+                "auth_failed",
+                "La sesión cambió mientras se renovaba. Volvé a intentar.",
+            )),
         }
-        Ok(refreshed)
     }
 
     fn load_meta(&self, uid: &str, key: &VaultKey) -> Result<Meta> {
@@ -223,10 +269,7 @@ impl JournalService {
             ));
         }
         let session = self.auth_client().sign_up(&email, &payload.password)?;
-        let mut guard = self.state.lock().unwrap();
-        guard.session = Some(session);
-        guard.unlocked = None;
-        Ok(json!({}))
+        self.start_session(session, payload.remember_email)
     }
 
     fn sign_in(&self, payload: Value) -> Result<Value> {
@@ -239,15 +282,13 @@ impl JournalService {
             ));
         }
         let session = self.auth_client().sign_in(&email, &payload.password)?;
-        let mut guard = self.state.lock().unwrap();
-        guard.session = Some(session);
-        guard.unlocked = None;
-        Ok(json!({}))
+        self.start_session(session, payload.remember_email)
     }
 
     fn sign_out(&self, payload: Value) -> Result<Value> {
         let _: EmptyPayload = parse_payload(payload)?;
         let mut guard = self.state.lock().unwrap();
+        guard.session_epoch += 1;
         guard.session = None;
         guard.unlocked = None;
         Ok(json!({}))
@@ -255,6 +296,7 @@ impl JournalService {
 
     fn create_key(&self, payload: Value) -> Result<Value> {
         let _: EmptyPayload = parse_payload(payload)?;
+        let _vault = self.lock_vault();
         let session = self.require_session()?;
         let uid = session.uid.clone();
 
@@ -299,9 +341,18 @@ impl JournalService {
 
     fn unlock(&self, payload: Value) -> Result<Value> {
         let payload: RecoveryKeyPayload = parse_payload(payload)?;
-        let session = self.require_session()?;
-        let uid = session.uid.clone();
-        let raw = parse_recovery_key(&payload.recovery_key)?;
+        let _vault = self.lock_vault();
+        let guard = self.state.lock().unwrap();
+        let session = guard.session.clone().ok_or_else(remembered::not_signed_in)?;
+        let epoch = guard.session_epoch;
+        drop(guard);
+        self.unlock_for(session, epoch, parse_recovery_key(&payload.recovery_key)?)
+    }
+
+    // Caller holds vault_lock. Never re-resolve the account from renderer input
+    // or from a newer login after the file or remote meta has been read.
+    fn unlock_for(&self, session: AuthSession, epoch: u64, raw: [u8; 32]) -> Result<Value> {
+        let uid = session.uid;
         let key = Arc::new(derive_vault_key(&raw, &uid)?);
 
         match self.storage.load_meta(&uid, &key) {
@@ -330,16 +381,16 @@ impl JournalService {
         }
 
         let mut guard = self.state.lock().unwrap();
-        if let Some(current) = &guard.session {
-            if current.uid == uid {
-                guard.unlocked = Some(UnlockedAccount { uid, key });
-            }
+        if guard.session_epoch != epoch {
+            return Err(remembered::session_changed());
         }
+        guard.unlocked = Some(UnlockedAccount { uid, key });
         Ok(json!({}))
     }
 
     fn set_pause(&self, payload: Value) -> Result<Value> {
         let payload: PausePayload = parse_payload(payload)?;
+        let _vault = self.lock_vault();
         let (uid, key) = self.require_unlocked()?;
         if payload.seconds < MIN_PAUSE_SECONDS as i64 || payload.seconds > MAX_PAUSE_SECONDS as i64 {
             return Err(AppError::new(
@@ -356,6 +407,7 @@ impl JournalService {
 
     fn rename_book(&self, payload: Value) -> Result<Value> {
         let payload: RenameBookPayload = parse_payload(payload)?;
+        let _vault = self.lock_vault();
         let (uid, key) = self.require_unlocked()?;
         let mut meta = self.load_meta(&uid, &key)?;
         if !meta.books.iter().any(|b| b.id == payload.book_id) {
@@ -384,6 +436,7 @@ impl JournalService {
 
     fn stash(&self, payload: Value) -> Result<Value> {
         let payload: StashPayload = parse_payload(payload)?;
+        let _vault = self.lock_vault();
         let (uid, key) = self.require_unlocked()?;
         let meta = self.load_meta(&uid, &key)?;
         ensure_book(&meta, &payload.book_id)?;
@@ -414,6 +467,7 @@ impl JournalService {
 
     fn has_draft(&self, payload: Value) -> Result<Value> {
         let payload: BookPayload = parse_payload(payload)?;
+        let _vault = self.lock_vault();
         let (uid, key) = self.require_unlocked()?;
         let meta = self.load_meta(&uid, &key)?;
         ensure_book(&meta, &payload.book_id)?;
@@ -427,6 +481,7 @@ impl JournalService {
 
     fn list_entries(&self, payload: Value) -> Result<Value> {
         let payload: BookPayload = parse_payload(payload)?;
+        let _vault = self.lock_vault();
         let (uid, key) = self.require_unlocked()?;
         let meta = self.load_meta(&uid, &key)?;
         ensure_book(&meta, &payload.book_id)?;
@@ -437,6 +492,7 @@ impl JournalService {
 
     fn seal_now(&self, payload: Value) -> Result<Value> {
         let payload: StashPayload = parse_payload(payload)?;
+        let _vault = self.lock_vault();
         let (uid, key) = self.require_unlocked()?;
         let meta = self.load_meta(&uid, &key)?;
         ensure_book(&meta, &payload.book_id)?;
@@ -528,6 +584,7 @@ impl JournalService {
 
     fn sync(&self, payload: Value) -> Result<Value> {
         let _: EmptyPayload = parse_payload(payload)?;
+        let _sync = self.sync_lock.lock().unwrap();
         let (uid, key) = self.require_unlocked()?;
         let session = self.current_session_with_refresh()?;
         if session.uid != uid {
@@ -539,31 +596,45 @@ impl JournalService {
         let token = session.id_token;
         let firestore = self.firestore_client();
 
-        // 1. Encrypted meta (book names + pause).
-        let mut local_meta = self.load_meta(&uid, &key)?;
-        match firestore.get_document_payload(&uid, &token, "sealed_meta/main")? {
+        // 1. Encrypted meta (book names + pause). Local read/compare/write is
+        // done under `vault_lock` after the network response, so a concurrent
+        // local pause/rename can never be overwritten by a stale snapshot.
+        let meta_to_push = match firestore.get_document_payload(&uid, &token, "sealed_meta/main")? {
             Some(payload) => {
                 let remote_meta: Meta =
                     decrypt_payload(&key, &crypto::meta_aad(&uid), &payload)?;
-                if remote_meta.updated_at > local_meta.updated_at {
-                    self.storage.save_meta(&uid, &key, &remote_meta)?;
-                    local_meta = remote_meta;
-                } else if local_meta.updated_at > remote_meta.updated_at {
-                    let envelope =
-                        encrypt_payload(&key, &crypto::meta_aad(&uid), &local_meta)?;
-                    firestore.put_document_payload(
-                        &uid,
-                        &token,
-                        "sealed_meta/main",
-                        &envelope,
-                    )?;
+                let mut push = None;
+                {
+                    let _vault = self.lock_vault();
+                    let current = self.load_meta(&uid, &key)?;
+                    if remote_meta.updated_at > current.updated_at {
+                        self.storage.save_meta(&uid, &key, &remote_meta)?;
+                    } else if current.updated_at > remote_meta.updated_at {
+                        push = Some(current);
+                    }
                 }
+                push
             }
             None => {
-                let envelope = encrypt_payload(&key, &crypto::meta_aad(&uid), &local_meta)?;
-                firestore.put_document_payload(&uid, &token, "sealed_meta/main", &envelope)?;
+                let _vault = self.lock_vault();
+                Some(self.load_meta(&uid, &key)?)
             }
+        };
+        if meta_to_push.is_some() {
+            // Push the freshest local snapshot we have at send time. If a
+            // local mutation happens after this point, local data is preserved
+            // and the next sync pushes the newer timestamp.
+            let latest = {
+                let _vault = self.lock_vault();
+                self.load_meta(&uid, &key)?
+            };
+            let envelope = encrypt_payload(&key, &crypto::meta_aad(&uid), &latest)?;
+            firestore.put_document_payload(&uid, &token, "sealed_meta/main", &envelope)?;
         }
+        let local_meta = {
+            let _vault = self.lock_vault();
+            self.load_meta(&uid, &key)?
+        };
 
         // 2. Immutable entries: pull missing remote entries locally, push local
         // entries with create-only writes (never overwrite remote entries).
@@ -587,13 +658,17 @@ impl JournalService {
         }
 
         let mut local_entries: HashMap<String, Entry> = HashMap::new();
-        for book in &books {
-            for entry in self.storage.list_entries(&uid, &key, &book.id)? {
-                local_entries.insert(format!("{}__{}", entry.book_id, entry.id), entry);
+        {
+            let _vault = self.lock_vault();
+            for book in &books {
+                for entry in self.storage.list_entries(&uid, &key, &book.id)? {
+                    local_entries.insert(format!("{}__{}", entry.book_id, entry.id), entry);
+                }
             }
         }
         for (doc_id, entry) in &remote_entries {
             if !local_entries.contains_key(doc_id) {
+                let _vault = self.lock_vault();
                 if self.storage.save_entry_new(&uid, &key, entry)? {
                     local_entries.insert(doc_id.clone(), entry.clone());
                 }
@@ -619,7 +694,6 @@ impl JournalService {
         // 3. Encrypted drafts per book (cleared drafts are durable tombstones
         // with an updated_at so a seal propagates without resurrecting drafts).
         for book in &books {
-            let local_draft = self.storage.load_draft(&uid, &key, &book.id)?;
             let draft_path = format!("encrypted_drafts/{}", book.id);
             let remote_payload =
                 firestore.get_document_payload(&uid, &token, &draft_path)?;
@@ -631,27 +705,37 @@ impl JournalService {
                 )?),
                 None => None,
             };
-            match (local_draft, remote_draft) {
-                (Some(local), Some(remote)) => {
-                    if remote.updated_at > local.updated_at {
+            // Re-read the current local draft and decide under the same lock
+            // that performs a remote pull, so a newer local stash/seal cannot
+            // be overwritten after the network request returns.
+            let local_to_push = {
+                let _vault = self.lock_vault();
+                let local_draft = self.storage.load_draft(&uid, &key, &book.id)?;
+                match (local_draft, remote_draft) {
+                    (Some(local), Some(remote)) => {
+                        if remote.updated_at > local.updated_at {
+                            self.storage
+                                .save_draft(&uid, &key, &book.id, &remote)?;
+                            None
+                        } else if local.updated_at > remote.updated_at {
+                            Some(local)
+                        } else {
+                            None
+                        }
+                    }
+                    (Some(local), None) => Some(local),
+                    (None, Some(remote)) => {
                         self.storage
                             .save_draft(&uid, &key, &book.id, &remote)?;
-                    } else if local.updated_at > remote.updated_at {
-                        let envelope =
-                            encrypt_payload(&key, &crypto::draft_aad(&uid, &book.id), &local)?;
-                        firestore.put_document_payload(&uid, &token, &draft_path, &envelope)?;
+                        None
                     }
+                    (None, None) => None,
                 }
-                (Some(local), None) => {
-                    let envelope =
-                        encrypt_payload(&key, &crypto::draft_aad(&uid, &book.id), &local)?;
-                    firestore.put_document_payload(&uid, &token, &draft_path, &envelope)?;
-                }
-                (None, Some(remote)) => {
-                    self.storage
-                        .save_draft(&uid, &key, &book.id, &remote)?;
-                }
-                (None, None) => {}
+            };
+            if let Some(local) = local_to_push {
+                let envelope =
+                    encrypt_payload(&key, &crypto::draft_aad(&uid, &book.id), &local)?;
+                firestore.put_document_payload(&uid, &token, &draft_path, &envelope)?;
             }
         }
 

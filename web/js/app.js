@@ -9,7 +9,10 @@ import {
   validateBookName,
 } from './model.js';
 
+import { AuthPreferences, buildCredentialsPayload } from './prefs.js';
+
 const bridge = createBridge();
+const prefs = new AuthPreferences({ bridge, onState: ({ recovery }) => renderRecoveryFile(recovery) });
 const $ = (selector) => document.querySelector(selector);
 
 const screens = {
@@ -29,6 +32,8 @@ const authTabSignup = $('#auth-tab-signup');
 const signinForm = $('#signin-form');
 const signinEmail = $('#signin-email');
 const signinPassword = $('#signin-password');
+const signinRemember = $('#signin-remember-email');
+const signupRemember = $('#signup-remember-email');
 const signinError = $('#signin-error');
 const signinSubmit = $('#signin-submit');
 const signupForm = $('#signup-form');
@@ -57,6 +62,12 @@ const unlockSignout = $('#unlock-signout');
 const unlockCreateKeyLink = $('#unlock-create-key-link');
 const unlockCreateKeyPanel = $('#unlock-create-key-panel');
 const unlockCreateKey = $('#unlock-create-key');
+const filePanels = ['unlock', 'reader'].map((view) => ({
+  optIn: $(`#${view}-remember-file`), choose: $(`#${view}-choose-file`),
+  forget: $(`#${view}-forget-file`), current: $(`#${view}-file-current`),
+  feedback: $(`#${view}-file-feedback`),
+}));
+const fileConfirm = $('#unlock-unlock-file');
 
 const accountMeta = $('#account-meta');
 const tabRead = $('#tab-read');
@@ -218,7 +229,13 @@ function showAuthScreen() {
   setAuthMode('signin');
   setAuthBusy(false);
   showScreen('auth');
-  if (authMode === 'signin') signinEmail.focus();
+  signinEmail.focus();
+  prefs.loadRememberedEmail().then((email) => {
+    if (email && !screens.auth.hidden && !signinEmail.value && !authBusy) {
+      signinEmail.value = email;
+      signinRemember.checked = true;
+    }
+  });
 }
 
 function clearRecoveryKeyMemory() {
@@ -251,6 +268,42 @@ function showRecoveryKit(key) {
   recoveryKeyOutput.focus();
 }
 
+function renderRecoveryFile(state = prefs.getRecoveryState()) {
+  const busy = unlockBusy || signOutBusy || state.busy;
+  const hasFile = Boolean(state.recoveryFileName);
+  for (const { optIn, choose, forget, current, feedback } of filePanels) {
+    current.textContent = state.recoveryFileLoading ? 'Consultando la ubicación…' : hasFile
+      ? `Archivo recordado: ${state.recoveryFileName}` : 'Sin archivo recordado en este dispositivo.';
+    optIn.checked = state.optIn;
+    optIn.disabled = busy || hasFile || state.recoveryFileLoading;
+    choose.textContent = hasFile ? 'Elegir otro archivo…' : 'Elegir archivo…';
+    choose.disabled = busy || !state.optIn || state.recoveryFileLoading;
+    forget.hidden = !hasFile;
+    forget.disabled = busy;
+    feedback.textContent = state.feedback;
+    feedback.classList.toggle('is-error', state.feedbackIsError);
+  }
+  fileConfirm.hidden = !hasFile;
+  fileConfirm.disabled = busy || !hasFile;
+  unlockSubmit.disabled = unlockSignout.disabled = unlockCreateKey.disabled = busy;
+}
+
+async function confirmRecoveryFile() {
+  if (unlockBusy || signOutBusy || prefs.getRecoveryState().busy) return;
+  unlockBusy = true;
+  try {
+    if ((await prefs.unlockWithRecoveryFile()).ok) {
+      unlockKey.value = '';
+      await refreshState({ resetReader: true, triggerSync: true });
+    }
+  } catch (error) {
+    unlockError.textContent = safeErrorMessage(error);
+  } finally {
+    unlockBusy = false;
+    renderRecoveryFile();
+  }
+}
+
 function showUnlockScreen() {
   unlockError.textContent = '';
   unlockKey.value = '';
@@ -260,6 +313,7 @@ function showUnlockScreen() {
   unlockSignout.disabled = false;
   showScreen('unlock');
   unlockKey.focus();
+  prefs.loadRecoveryFile(appState.email);
 }
 
 async function refreshState(options = {}) {
@@ -290,6 +344,10 @@ function handleState(raw, options = {}) {
   }
 
   showScreen('app');
+  const fileState = prefs.getRecoveryState();
+  if (fileState.accountKey !== appState.email || (!fileState.recoveryFileLoaded && !fileState.recoveryFileLoading)) {
+    prefs.loadRecoveryFile(appState.email);
+  }
   accountMeta.textContent = appState.email ? `Cuenta: ${appState.email}` : 'Cuenta activa';
   if (!pauseSaving) {
     stashSecondsInput.value = String(appState.pauseSeconds);
@@ -320,6 +378,8 @@ function handleState(raw, options = {}) {
 }
 
 function resetSessionState() {
+  prefs.resetAll();
+  signinRemember.checked = signupRemember.checked = false;
   for (const controller of controllers.values()) controller.dispose();
   controllers.clear();
   entries = [];
@@ -376,9 +436,10 @@ async function handleSignInSubmit(event) {
   signinError.textContent = '';
   setAuthBusy(true);
   try {
-    await bridge.call('sign_in', { email: validation.email, password });
+    const result = await bridge.call('sign_in', buildCredentialsPayload(validation.email, password, signinRemember.checked));
     signinPassword.value = '';
     await refreshState({ resetReader: true });
+    if (result?.preferenceWarning) unlockError.textContent = result.preferenceWarning;
   } catch (error) {
     signinError.textContent = safeErrorMessage(error);
   } finally {
@@ -404,9 +465,10 @@ async function handleSignUpSubmit(event) {
   signupError.textContent = '';
   setAuthBusy(true);
   try {
-    await bridge.call('sign_up', { email: validation.email, password });
+    const result = await bridge.call('sign_up', buildCredentialsPayload(validation.email, password, signupRemember.checked));
     signupPassword.value = '';
     await refreshState({ justSignedUp: true, resetReader: true });
+    if (result?.preferenceWarning) createKeyError.textContent = result.preferenceWarning;
   } catch (error) {
     signupError.textContent = safeErrorMessage(error);
   } finally {
@@ -439,11 +501,9 @@ async function runCreateKey() {
 }
 
 async function runCreateKeyFromUnlock() {
-  if (unlockBusy) return;
+  if (unlockBusy || signOutBusy || prefs.getRecoveryState().busy) return;
   unlockBusy = true;
-  unlockSubmit.disabled = true;
-  unlockSignout.disabled = true;
-  unlockCreateKey.disabled = true;
+  renderRecoveryFile();
   unlockError.textContent = '';
   try {
     const result = await bridge.call('create_key', {});
@@ -456,11 +516,7 @@ async function runCreateKeyFromUnlock() {
     unlockError.textContent = safeErrorMessage(error);
   } finally {
     unlockBusy = false;
-    if (!screens.unlock.hidden) {
-      unlockSubmit.disabled = false;
-      unlockSignout.disabled = false;
-      unlockCreateKey.disabled = false;
-    }
+    renderRecoveryFile();
   }
 }
 
@@ -527,7 +583,7 @@ function handleDownloadRecoveryKey() {
 
 async function handleUnlockSubmit(event) {
   event.preventDefault();
-  if (unlockBusy) return;
+  if (unlockBusy || signOutBusy || prefs.getRecoveryState().busy) return;
   const key = unlockKey.value.trim();
   if (!key) {
     unlockError.textContent = 'Ingresá tu código de recuperación.';
@@ -536,9 +592,7 @@ async function handleUnlockSubmit(event) {
   }
   unlockError.textContent = '';
   unlockBusy = true;
-  unlockSubmit.disabled = true;
-  unlockSignout.disabled = true;
-  unlockCreateKey.disabled = true;
+  renderRecoveryFile();
   try {
     await bridge.call('unlock', { recoveryKey: key });
     unlockKey.value = '';
@@ -547,17 +601,14 @@ async function handleUnlockSubmit(event) {
     unlockError.textContent = safeErrorMessage(error);
   } finally {
     unlockBusy = false;
-    if (!screens.unlock.hidden) {
-      unlockSubmit.disabled = false;
-      unlockSignout.disabled = false;
-      unlockCreateKey.disabled = false;
-    }
+    renderRecoveryFile();
   }
 }
 
 async function signOutFlow(targetError) {
   if (signOutBusy) return;
   signOutBusy = true;
+  renderRecoveryFile();
   if (targetError) targetError.textContent = '';
   try {
     await bridge.call('sign_out', {});
@@ -573,6 +624,7 @@ async function signOutFlow(targetError) {
     else announce(message);
   } finally {
     signOutBusy = false;
+    renderRecoveryFile();
   }
 }
 
@@ -1144,6 +1196,12 @@ function bindEvents() {
   recoveryKitContinue.addEventListener('click', handleRecoveryKitContinue);
 
   unlockForm.addEventListener('submit', handleUnlockSubmit);
+  for (const { optIn, choose, forget } of filePanels) {
+    optIn.addEventListener('change', () => prefs.setOptIn(optIn.checked));
+    choose.addEventListener('click', () => prefs.chooseRecoveryFile());
+    forget.addEventListener('click', () => prefs.forgetRecoveryFile());
+  }
+  fileConfirm.addEventListener('click', confirmRecoveryFile);
 
   signOutButton.addEventListener('click', handleAppSignOut);
 

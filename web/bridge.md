@@ -59,6 +59,8 @@ Payload: `{ "email": "string", "password": "string" }`
 
 Result: `{}`
 
+Both credential actions accept an optional boolean `rememberEmail`. After successful authentication, `true` saves the verified email and `false` clears a matching suggestion. Omission leaves it alone. If the local preference cannot be updated, authentication still succeeds and returns `{ "preferenceWarning": "…" }` instead. Neither action saves the password or tokens.
+
 Creates the account session. It does **not** create the encryption key: the
 frontend then calls `create_key` (new accounts) or shows the key setup screen.
 Refetch `state` afterwards.
@@ -70,7 +72,7 @@ Payload: `{ "email": "string", "password": "string" }`
 Result: `{}`
 
 Signs in an existing account. Refetch `state`; if `unlocked` is false the
-frontend calls `unlock` with the user's recovery key. Never call `create_key`
+frontend offers `unlock` or explicitly confirmed `unlock_recovery_file`. Never call `create_key`
 as part of a normal sign-in.
 
 ### `create_key`
@@ -79,7 +81,7 @@ Payload: `{}`
 
 Result: `{ "recoveryKey": "string" }`
 
-Creates the account's client-side encryption key, persists the wrapped key and
+Creates the account's client-side encryption key, persists encrypted metadata and
 returns the one-time recovery key that restores the encryption key
 independently of Firebase. The frontend displays it once, lets the user
 copy/download it, and only continues after explicit acknowledgement. It then
@@ -94,6 +96,20 @@ Result: `{}`
 
 Restores/unlocks the local encryption key from the recovery key without
 depending on Firebase. Refetch `state` afterwards.
+
+### Local convenience actions
+
+All five take exactly `{}`. Paths and account identifiers are not accepted.
+
+| Action | Result | Effect |
+| --- | --- | --- |
+| `remembered_email` | `{ "email": string or null }` | Signed-out prefill only; never authenticates. |
+| `recovery_file` | `{ "name": basename or null }` | Returns this session UID's selection without opening it. |
+| `choose_recovery_file` | `{ "name": basename or null }` | Opens the native picker. Selection remembers email + path; cancel returns the previous name. No file read. |
+| `unlock_recovery_file` | `{}` | Only on the user's separate confirmation. Reads at most 64 KiB plus one overflow byte, then uses normal key verification. No file content or key is returned. |
+| `forget_recovery_file` | `{}` | Removes only this UID's path and a matching email suggestion; never deletes the chosen file. |
+
+Except for `remembered_email`, all require an authenticated native session. A file error does not create a key or replace the diary: offer reselect, forget and manual `unlock`.
 
 ### `sign_out`
 
@@ -166,21 +182,23 @@ Payload:
 }
 ```
 
-Result: process exits (the command is durable, atomic and idempotent, then
-closes the application).
+Result: `{}` — the command is durable, atomic and idempotent; it does not close the application.
 
-Atomically, before exiting:
+Atomically, before resolving:
 
 1. durably append the final fragment keyed by `fragmentId` (idempotent: retrying
    the same `bookId` + `fragmentId` never duplicates);
 2. combine all hidden draft fragments plus the final fragment for that book, in
    append order, joining non-blank fragments per field with a blank line
    (`"\n\n"`), into one immutable sealed entry for the account;
-3. clear that book's hidden draft;
-4. close the application (`app.exit(0)` or equivalent).
+3. clear that book's hidden draft.
 
-If persistence fails, reject with a user-safe message and leave the draft and
-editor content intact (no exit). The frontend disables editing and clears its
+The Tauri command resolves after the durable seal and draft clear; it does not
+exit the process or close the window. The frontend then clears its editor and
+returns to the reader (`applyViewDom('reader')` / `loadEntries` with the newest
+sealed sheet selected), where the sheet is shown read-only. If persistence
+fails, reject with a user-safe message and leave the draft and editor content
+intact (no reader transition). The frontend disables editing and clears its
 editor only after the promise resolves; it shows no simulated close screen and
 offers no reopen.
 

@@ -29,12 +29,7 @@
     <div class="center-card auth-card">
       <p class="kicker">Diario estoico</p>
       <div class="center-arch" aria-hidden="true">
-        <svg viewBox="0 0 220 140" focusable="false">
-          <path d="M28 136 V74 C28 38 58 14 96 14 H124 C162 14 192 38 192 74 V136"/>
-          <path d="M44 136 V78 C44 50 66 30 98 30 H122 C154 30 176 50 176 78 V136"/>
-          <path d="M110 30 V136"/>
-          <path d="M84 80 H136 M84 96 H136 M84 112 H136"/>
-        </svg>
+        <img src="./logo.svg" width="112" height="112" alt="">
       </div>
       <h1 id="auth-heading">El pórtico</h1>
       <p class="center-note">Tres puertas, una sola pregunta. Tus hojas se cifran en este dispositivo; ni el administrador puede leerlas.</p>
@@ -51,6 +46,11 @@
         <label class="form-field" for="signin-password">Contraseña
           <input id="signin-password" name="password" type="password" autocomplete="current-password" required>
         </label>
+        <label class="check-field auth-check" for="signin-remember-email">
+          <input id="signin-remember-email" type="checkbox">
+          <span>Recordar mi correo en este dispositivo</span>
+        </label>
+        <p class="form-hint auth-check-hint">Se guarda solo el correo; la contraseña se pide siempre.</p>
         <p id="signin-error" class="form-error" role="status" aria-live="polite"></p>
         <button id="signin-submit" class="btn primary" type="submit">Entrar</button>
       </form>
@@ -62,6 +62,11 @@
         <label class="form-field" for="signup-password">Contraseña <small>mínimo 8 caracteres</small>
           <input id="signup-password" name="password" type="password" autocomplete="new-password" minlength="8" required>
         </label>
+        <label class="check-field auth-check" for="signup-remember-email">
+          <input id="signup-remember-email" type="checkbox">
+          <span>Recordar mi correo en este dispositivo</span>
+        </label>
+        <p class="form-hint auth-check-hint">Se guarda solo el correo; la contraseña se pide siempre.</p>
         <p id="signup-error" class="form-error" role="status" aria-live="polite"></p>
         <button id="signup-submit" class="btn primary" type="submit">Crear cuenta</button>
       </form>
@@ -105,7 +110,7 @@
     <div class="center-card auth-card">
       <p class="kicker">Clave de cifrado</p>
       <h1 id="unlock-heading">Desbloqueá tu diario</h1>
-      <p class="center-note">Tu cuenta está abierta en este dispositivo, pero falta desbloquear la clave que descifra tus hojas. Ingresá tu código de recuperación. Funciona sin conexión a Firebase.</p>
+      <p class="center-note">Tu cuenta está abierta en este dispositivo, pero falta desbloquear la clave que descifra tus hojas. Ingresá tu código de recuperación o confirmá el archivo que lo contiene.</p>
       <form id="unlock-form" class="auth-form" novalidate>
         <label class="form-field" for="unlock-key">Código de recuperación
           <textarea id="unlock-key" name="recoveryKey" rows="3" autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea>
@@ -116,6 +121,22 @@
           <button id="unlock-signout" class="btn" type="button">Cerrar sesión</button>
         </div>
       </form>
+      <section class="recovery-file-block" aria-labelledby="unlock-file-title">
+        <p class="file-block-title" id="unlock-file-title">O usá un archivo de recuperación</p>
+        <p class="form-hint">En este dispositivo se recordarán tu correo y la ubicación del .txt, no su contenido. El archivo solo se lee al confirmar.</p>
+        <p id="unlock-file-current" class="file-current" role="status">Sin archivo recordado en este dispositivo.</p>
+        <label class="check-field file-check" for="unlock-remember-file">
+          <input id="unlock-remember-file" type="checkbox">
+          <span>Recordar mi correo y la ubicación del archivo que elija</span>
+        </label>
+        <div class="file-actions">
+          <button id="unlock-choose-file" class="btn" type="button" disabled>Elegir archivo…</button>
+          <button id="unlock-unlock-file" class="btn primary" type="button" hidden>Confirmar y desbloquear</button>
+          <button id="unlock-forget-file" class="text-btn" type="button" hidden>Olvidar archivo</button>
+        </div>
+        <p id="unlock-file-feedback" class="file-feedback" role="status" aria-live="polite"></p>
+      </section>
+
       <div class="unlock-new-key">
         <button id="unlock-create-key-link" class="text-btn" type="button">Esta cuenta es nueva y todavía no tiene clave</button>
         <div id="unlock-create-key-panel" hidden>
@@ -254,14 +275,28 @@
             <p class="prefs-hint" id="stash-seconds-hint">Entero de 1 a 30 s · si pausás, la hoja queda en blanco y lo escrito se guarda detrás.</p>
             <p class="prefs-error" id="stash-seconds-error" role="status" aria-live="polite"></p>
           </div>
+
+          <div class="reader-prefs reader-file-prefs" role="group" aria-labelledby="reader-file-title">
+            <p class="prefs-title" id="reader-file-title">Archivo de recuperación</p>
+            <p id="reader-file-current" class="file-current">Sin archivo recordado en este dispositivo.</p>
+            <label class="check-field file-check" for="reader-remember-file">
+              <input id="reader-remember-file" type="checkbox">
+              <span>Recordar mi correo y la ubicación del archivo que elija</span>
+            </label>
+            <div class="file-actions">
+              <button id="reader-choose-file" class="btn" type="button" disabled>Elegir archivo…</button>
+              <button id="reader-forget-file" class="text-btn" type="button" hidden>Olvidar archivo</button>
+            </div>
+            <p id="reader-file-feedback" class="file-feedback" role="status" aria-live="polite"></p>
+          </div>
         </section>
 
         <section id="writer" hidden aria-labelledby="writer-heading">
           <div class="chamber">
             <div class="chamber-head">
               <p class="kicker">Hoja nueva</p>
-              <h2 id="writer-heading">Lo que está en mi mano</h2>
-              <p class="chamber-sub">Escribís en <strong id="writer-book">Mi Sombra</strong>. El resto ya está escrito.</p>
+              <h2 id="writer-heading" class="writer-heading">Escribiendo en: <span id="writer-book" class="writer-book-name">Mi Sombra</span></h2>
+              <p class="chamber-sub">Lo que está en mi mano. El resto ya está escrito.</p>
             </div>
 
             <form id="entry-form" novalidate>
@@ -299,7 +334,7 @@
 
               <div class="seal-bar">
                 <div class="writer-notes">
-                  <p class="stash-note" id="writer-note">Si hacés una pausa, lo escrito pasa a «en espera» (sin editar) y se guarda detrás de la hoja; recién cuando se confirma el guardado desaparece de la hoja. Podés seguir escribiendo texto nuevo mientras tanto. «Sellar ahora» une todo, fija la hoja y cierra el programa.</p>
+                  <p class="stash-note" id="writer-note">Si hacés una pausa, lo escrito pasa a «en espera» (sin editar) y se guarda detrás de la hoja; recién cuando se confirma el guardado desaparece de la hoja. Podés seguir escribiendo texto nuevo mientras tanto. «Sellar ahora» une todo, fija la hoja y vuelve a la lectura.</p>
                   <p class="writer-feedback" id="writer-feedback" role="status" aria-live="polite"></p>
                 </div>
                 <div class="writer-actions">

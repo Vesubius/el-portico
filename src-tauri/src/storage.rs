@@ -325,7 +325,7 @@ fn write_temp_durable(parent: &Path, bytes: &[u8]) -> Result<PathBuf> {
     Ok(tmp)
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| AppError::new("storage_error", "Ruta de almacenamiento inválida."))?;
