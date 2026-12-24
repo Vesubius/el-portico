@@ -91,12 +91,3 @@ export function hasVisibleContent(visible) {
 export function hasFragmentContent(outside, inside) {
   return String(outside ?? '').trim() !== '' || String(inside ?? '').trim() !== '';
 }
-
-export function stripCapturedField(current, captured) {
-  const live = typeof current === 'string' ? current : '';
-  const sent = typeof captured === 'string' ? captured : '';
-  if (live === sent) return '';
-  if (!sent) return live;
-  if (live.startsWith(sent)) return live.slice(sent.length);
-  return live;
-}

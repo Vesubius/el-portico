@@ -87,6 +87,13 @@ const stashSecondsError = $('#stash-seconds-error');
 const writer = $('#writer');
 const writerBook = $('#writer-book');
 const entryForm = $('#entry-form');
+const pendingDraft = $('#pending-draft');
+const pendingLabel = $('#pending-label');
+const pendingStatus = $('#pending-status');
+const pendingOutsideField = $('#pending-outside-field');
+const pendingInsideField = $('#pending-inside-field');
+const pendingOutside = $('#pending-outside');
+const pendingInside = $('#pending-inside');
 const outsideInput = $('#outside-input');
 const insideInput = $('#inside-input');
 const writerFeedback = $('#writer-feedback');
@@ -833,9 +840,35 @@ function setTextareaValue(textarea, value) {
   }
 }
 
-function syncWriterInputsFromState(state) {
+function renderPendingState(pending) {
+  if (!pending) {
+    pendingDraft.hidden = true;
+    pendingDraft.classList.remove('is-error');
+    pendingLabel.textContent = '';
+    pendingStatus.textContent = '';
+    pendingOutside.textContent = '';
+    pendingInside.textContent = '';
+    pendingOutsideField.hidden = false;
+    pendingInsideField.hidden = false;
+    return;
+  }
+  const failed = Boolean(pending.failed);
+  pendingDraft.hidden = false;
+  pendingDraft.classList.toggle('is-error', failed);
+  pendingLabel.textContent = failed ? 'No se pudo guardar este texto' : 'Guardando detrás de la hoja…';
+  pendingStatus.textContent = failed ? 'Sin guardar' : 'En espera';
+  const hasOutside = typeof pending.outside === 'string' && pending.outside.trim() !== '';
+  const hasInside = typeof pending.inside === 'string' && pending.inside.trim() !== '';
+  pendingOutsideField.hidden = !hasOutside;
+  pendingInsideField.hidden = !hasInside;
+  pendingOutside.textContent = hasOutside ? pending.outside : '';
+  pendingInside.textContent = hasInside ? pending.inside : '';
+}
+
+function syncWriterFromState(state) {
   setTextareaValue(outsideInput, state.visible.outside);
   setTextareaValue(insideInput, state.visible.inside);
+  renderPendingState(state.pending || null);
 }
 
 function getController(bookId) {
@@ -848,20 +881,20 @@ function getController(bookId) {
     },
     onUpdate: (state) => {
       if (bookId === currentBookId && currentView === 'writer') {
-        syncWriterInputsFromState(state);
+        syncWriterFromState(state);
         updateWriterControls();
       }
     },
     onStashSaved: () => {
       if (bookId === currentBookId && currentView === 'writer') {
         retryStash.hidden = true;
-        setWriterFeedback('La hoja quedó en blanco; lo escrito se guardó detrás.');
+        setWriterFeedback('Lo que estaba en espera se guardó detrás de la hoja.');
         updateWriterControls();
       }
     },
     onError: (error) => {
       if (bookId === currentBookId && currentView === 'writer') {
-        const message = `No se pudo guardar el borrador: ${safeErrorMessage(error)}`;
+        const message = `No se pudo guardar el texto en espera: ${safeErrorMessage(error)}`;
         retryStash.hidden = false;
         setWriterFeedback(message, true);
         announce(message);
@@ -905,7 +938,7 @@ async function enterWriter() {
     if (currentBookId !== bookId) return;
     applyViewDom('writer');
     controller.setHasDraft(Boolean(result && result.hasDraft));
-    syncWriterInputsFromState(controller.getState());
+    syncWriterFromState(controller.getState());
     retryStash.hidden = true;
     setWriterBusy(false);
     updateWriterBookLabel();
@@ -937,7 +970,7 @@ async function leaveWriterToReader() {
     retryStash.hidden = true;
     setWriterFeedback('');
     applyViewDom('reader');
-    if (controller) syncWriterInputsFromState(controller.getState());
+    if (controller) syncWriterFromState(controller.getState());
     renderReader();
     readerHeading.focus();
   } catch (error) {
@@ -982,6 +1015,11 @@ async function handleSealSubmit(event) {
   }
 
   const state = controller.getState();
+  if (state.pending) {
+    setWriterFeedback('No se pudo guardar el texto en espera antes de sellar. Tu texto sigue visible.', true);
+    setWriterBusy(false);
+    return;
+  }
   if (!hasVisibleContent(state.visible) && !state.hasDraft) {
     setWriterFeedback('Escribí algo o esperá a que haya texto guardado detrás para sellar.', true);
     setWriterBusy(false);

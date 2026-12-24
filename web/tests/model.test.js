@@ -8,7 +8,6 @@ import {
   normalizePauseSeconds,
   parsePauseInput,
   resolvePauseCommit,
-  stripCapturedField,
   validateBookName,
 } from '../js/model.js';
 
@@ -68,13 +67,4 @@ test('resolvePauseCommit clamps out of range values and reverts invalid input', 
   assert.equal(normalizePauseSeconds(99), 30);
   assert.equal(normalizePauseSeconds(0), 1);
   assert.equal(normalizePauseSeconds('nope'), 30);
-});
-
-test('stripCapturedField clears only the durable captured prefix and preserves racing text', () => {
-  assert.equal(stripCapturedField('texto', 'texto'), '');
-  assert.equal(stripCapturedField('texto nuevo', 'texto'), ' nuevo');
-  assert.equal(stripCapturedField('texto editado', 'texto'), ' editado');
-  assert.equal(stripCapturedField('otra versión', 'texto'), 'otra versión');
-  assert.equal(stripCapturedField('nuevo', ''), 'nuevo');
-  assert.equal(stripCapturedField('', 'texto'), '');
 });

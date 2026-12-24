@@ -3,7 +3,6 @@ import {
   emptyVisible,
   hasVisibleContent,
   normalizePauseSeconds,
-  stripCapturedField,
 } from './model.js';
 
 export function createFragmentId() {
@@ -20,6 +19,15 @@ export function createFragmentId() {
     }
   }
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function copyPending(pending) {
+  if (!pending) return null;
+  return {
+    outside: pending.captured.outside,
+    inside: pending.captured.inside,
+    failed: Boolean(pending.failed),
+  };
 }
 
 export class DraftController {
@@ -48,15 +56,16 @@ export class DraftController {
     this.pauseSeconds = normalizePauseSeconds(pauseSeconds);
     this.visible = emptyVisible();
     this.hasDraft = false;
+    this.pending = null;
     this._stashTimer = null;
     this._stashPromise = null;
-    this._failedStash = null;
     this._disposed = false;
   }
 
   getState() {
     return {
       visible: { outside: this.visible.outside, inside: this.visible.inside },
+      pending: copyPending(this.pending),
       hasDraft: this.hasDraft,
     };
   }
@@ -65,8 +74,12 @@ export class DraftController {
     return hasVisibleContent(this.visible);
   }
 
+  hasPending() {
+    return Boolean(this.pending);
+  }
+
   hasAnyContent() {
-    return this.hasVisibleContent() || this.hasDraft;
+    return this.hasVisibleContent() || this.hasPending() || this.hasDraft;
   }
 
   isStashing() {
@@ -105,19 +118,36 @@ export class DraftController {
     if (this._stashPromise) return this._stashPromise;
     if (this._disposed) return Promise.resolve(true);
 
-    let fragmentId;
-    let captured;
-    if (this._failedStash) {
-      fragmentId = this._failedStash.fragmentId;
-      captured = { ...this._failedStash.captured };
-    } else {
-      captured = { outside: this.visible.outside, inside: this.visible.inside };
-      if (!hasVisibleContent(captured)) return Promise.resolve(true);
-      fragmentId = this._newFragmentId();
+    if (this.pending) {
+      return this._attemptPending();
     }
 
+    const captured = Object.freeze({
+      outside: this.visible.outside,
+      inside: this.visible.inside,
+    });
+    if (!hasVisibleContent(captured)) return Promise.resolve(true);
+
     this._clearStashTimer();
-    const promise = this._runStash(fragmentId, captured).finally(() => {
+    this.pending = {
+      fragmentId: this._newFragmentId(),
+      captured,
+      failed: false,
+    };
+    this.visible = emptyVisible();
+    this._emitUpdate();
+    return this._attemptPending();
+  }
+
+  _attemptPending() {
+    if (this._stashPromise) return this._stashPromise;
+    const pending = this.pending;
+    if (!pending) return Promise.resolve(true);
+    if (this._disposed) return Promise.resolve(true);
+
+    pending.failed = false;
+    this._emitUpdate();
+    const promise = this._runStash(pending).finally(() => {
       if (this._stashPromise === promise) {
         this._stashPromise = null;
       }
@@ -126,33 +156,32 @@ export class DraftController {
     return promise;
   }
 
-  async _runStash(fragmentId, captured) {
+  async _runStash(pending) {
     try {
       await this._stash({
         bookId: this.bookId,
-        fragmentId,
-        outside: captured.outside,
-        inside: captured.inside,
+        fragmentId: pending.fragmentId,
+        outside: pending.captured.outside,
+        inside: pending.captured.inside,
       });
     } catch (error) {
       if (!this._disposed) {
-        this._failedStash = { fragmentId, captured: { ...captured } };
+        if (this.pending === pending) {
+          pending.failed = true;
+          this._emitUpdate();
+        }
         this._onError(error, 'stash');
       }
       return false;
     }
 
-    this._failedStash = null;
+    if (this._disposed) return true;
+    if (this.pending === pending) this.pending = null;
     this.hasDraft = true;
-    const nextVisible = emptyVisible();
-    for (const field of FIELD_ORDER) {
-      nextVisible[field] = stripCapturedField(this.visible[field], captured[field]);
-    }
-    this.visible = nextVisible;
     this._emitUpdate();
     this._onStashSaved(this.getState());
 
-    if (!this._disposed && this.hasVisibleContent() && this._stashTimer === null) {
+    if (this.hasVisibleContent() && this._stashTimer === null) {
       this._scheduleStashTimer();
     }
     return true;
@@ -164,10 +193,8 @@ export class DraftController {
       const ok = await this._stashPromise;
       if (!ok) return false;
     }
-    if (!this._failedStash) {
-      return true;
-    }
-    return this.stashNow();
+    if (!this.pending) return true;
+    return this._attemptPending();
   }
 
   async flushStash() {
@@ -179,9 +206,12 @@ export class DraftController {
         if (!ok) return false;
         continue;
       }
-      if (!this.hasVisibleContent()) {
-        return true;
+      if (this.pending) {
+        const ok = await this._attemptPending();
+        if (!ok) return false;
+        continue;
       }
+      if (!this.hasVisibleContent()) return true;
       const ok = await this.stashNow();
       if (!ok) return false;
     }
@@ -194,8 +224,8 @@ export class DraftController {
       const ok = await this._stashPromise;
       if (!ok) return false;
     }
-    if (this._failedStash) {
-      const ok = await this.stashNow();
+    if (this.pending) {
+      const ok = await this._attemptPending();
       if (!ok) return false;
     }
     this._clearStashTimer();
@@ -205,8 +235,8 @@ export class DraftController {
   clearAfterSeal() {
     this._clearStashTimer();
     this.visible = emptyVisible();
+    this.pending = null;
     this.hasDraft = false;
-    this._failedStash = null;
     this._emitUpdate();
   }
 
@@ -218,6 +248,7 @@ export class DraftController {
   _scheduleStashTimer() {
     this._clearStashTimer();
     if (this._disposed) return;
+    if (this.pending) return;
     if (!this.hasVisibleContent()) return;
     this._stashTimer = this._setTimeout(() => {
       this._stashTimer = null;

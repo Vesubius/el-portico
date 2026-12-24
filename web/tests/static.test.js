@@ -69,6 +69,20 @@ test('static assets stay local and unbundled', () => {
   assert.doesNotMatch(read('styles.css'), /url\(\s*['"]?https?:/);
 });
 
+test('pending captured text is rendered as a read-only view separate from fresh editable fields', () => {
+  const index = read('index.html');
+  const app = read('js', 'app.js');
+  const start = index.indexOf('id="pending-draft"');
+  const end = index.indexOf('class="chamber-fields"');
+  assert.ok(start > 0 && end > start, 'pending view must precede editable fields');
+  const pendingMarkup = index.slice(start, end);
+  assert.match(pendingMarkup, /id="pending-outside"/);
+  assert.match(pendingMarkup, /id="pending-inside"/);
+  assert.doesNotMatch(pendingMarkup, /<(input|textarea)\b/, 'pending captured text must not be editable');
+  assert.match(app, /Guardando detrás de la hoja/);
+  assert.match(app, /No se pudo guardar este texto/);
+});
+
 test('user account and independent key recovery UX are present', () => {
   const index = read('index.html');
   for (const id of [

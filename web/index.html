@@ -267,6 +267,22 @@
             <form id="entry-form" novalidate>
               <div class="arch-frame">
                 <span class="keystone" aria-hidden="true"></span>
+                <div id="pending-draft" class="pending-draft" hidden aria-label="Texto en espera de guardado">
+                  <div class="pending-head">
+                    <p class="pending-label" id="pending-label">Guardando detrás de la hoja…</p>
+                    <span class="pending-status" id="pending-status">En espera</span>
+                  </div>
+                  <div class="pending-fields">
+                    <div class="pending-field" id="pending-outside-field">
+                      <p class="field-label">Fuera de mi poder <small>en espera</small></p>
+                      <p class="pending-copy" id="pending-outside"></p>
+                    </div>
+                    <div class="pending-field" id="pending-inside-field">
+                      <p class="field-label">En mi poder <small>en espera</small></p>
+                      <p class="pending-copy" id="pending-inside"></p>
+                    </div>
+                  </div>
+                </div>
                 <div class="chamber-fields">
                   <label class="field outside-field" for="outside-input">
                     <span class="field-label">Fuera de mi poder <small>opcional</small></span>
@@ -283,7 +299,7 @@
 
               <div class="seal-bar">
                 <div class="writer-notes">
-                  <p class="stash-note" id="writer-note">Si hacés una pausa, lo escrito se guarda detrás de la hoja y la hoja queda en blanco para seguir. «Sellar ahora» une todo, fija la hoja y cierra el programa.</p>
+                  <p class="stash-note" id="writer-note">Si hacés una pausa, lo escrito pasa a «en espera» (sin editar) y se guarda detrás de la hoja; recién cuando se confirma el guardado desaparece de la hoja. Podés seguir escribiendo texto nuevo mientras tanto. «Sellar ahora» une todo, fija la hoja y cierra el programa.</p>
                   <p class="writer-feedback" id="writer-feedback" role="status" aria-live="polite"></p>
                 </div>
                 <div class="writer-actions">
