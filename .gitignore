@@ -1,0 +1,17 @@
+# Local toolchain installed by the development environment (never committed)
+/.toolchain/
+
+# Rust/Tauri build outputs
+/src-tauri/target/
+/src-tauri/gen/
+
+# Firebase local test tooling
+/firebase/node_modules/
+/firebase/.firebase/
+/firebase/firebase-debug.log
+/firebase/firestore-debug.log
+/firebase/ui-debug.log
+
+# Local environment / credentials (never commit secrets)
+.env
+.env.*

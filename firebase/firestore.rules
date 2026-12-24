@@ -1,0 +1,66 @@
+rules_version = '2';
+
+// El pórtico — Firestore security rules.
+//
+// Every document payload is an opaque client-side AES-256-GCM envelope.
+// Firebase (including privileged Admin SDK readers) only ever stores
+// ciphertext; the recovery key lives with the user and is never sent here.
+//
+// Rules also prevent one signed-in user from reading or writing another
+// user's path, reject unauthenticated access and deny all other paths.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function validPayload() {
+      return request.resource.data.keys().hasOnly(['payload'])
+        && request.resource.data.payload is string
+        && request.resource.data.payload.size() > 0
+        && request.resource.data.payload.size() < 1000000;
+    }
+
+    function validBook(bookId) {
+      return bookId in ['sombra', 'virtud', 'superyo'];
+    }
+
+    // Per-user profile doc: creation claim only, holds schema metadata and
+    // never any key material. Update and delete are intentionally denied.
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && request.resource.data.keys().hasOnly(['schema'])
+        && request.resource.data.schema == 1;
+
+      // Encrypted account metadata (book names, pause seconds).
+      match /sealed_meta/{docId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && docId == 'main'
+          && validPayload();
+      }
+
+      // Encrypted per-book hidden drafts (including clear tombstones).
+      match /encrypted_drafts/{bookId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && validBook(bookId)
+          && validPayload();
+      }
+
+      // Immutable sealed entries: create/read only, never update or delete.
+      match /encrypted_entries/{entryId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && entryId.matches('^(sombra|virtud|superyo)__[A-Za-z0-9_-]+$')
+          && validPayload();
+      }
+    }
+
+    // Deny every path not explicitly allowed above.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
