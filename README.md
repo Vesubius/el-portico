@@ -1,179 +1,110 @@
-# El pórtico
+# El Pórtico
 
-Diario personal para Omarchy. Elegí uno de tus tres libros, escribí a tu ritmo y tocá **Sellar ahora** para volver a leer la página sin poder modificarla. El título de la hoja muestra en qué libro estás escribiendo, incluso si lo renombraste.
+Diario personal estoico para Omarchy. Elegí uno de tus tres libros, escribí a tu ritmo y tocá **Sellar ahora** para volver a leer la página sin poder modificarla. El título de la hoja muestra en qué libro estás escribiendo, incluso si lo renombraste.
 
 ![Escritura en un libro renombrado, con texto ficticio](docs/images/escritor.png)
 
 [Guía de uso con capturas](docs/uso.md): cómo abrir el diario, guardar la clave de recuperación, renombrar libros y leer las hojas selladas. Las imágenes usan datos ficticios.
 
-Desktop stoic journal built with Rust/Tauri, Firebase Auth/Firestore and
-client-side encryption. The frontend lives in `web/` and talks to the native
-backend through the single Tauri command documented in `web/bridge.md`:
+Aplicación de escritorio desarrollada con Rust/Tauri, Firebase Auth/Firestore y cifrado del lado del cliente. El frontend se encuentra en `web/` y se comunica con el backend nativo mediante el único comando de Tauri documentado en `web/bridge.md`:
 
 ```js
 await window.__TAURI__.core.invoke('journal', { action, payload });
 ```
 
-Rejections carry `{ code, message }` with a user-safe Spanish message. No
-password, recovery key or plaintext journal content is included in errors or
-logs.
+Los errores devuelven `{ code, message }` con un mensaje seguro en español para el usuario. Las contraseñas, claves de recuperación y contenido del diario en texto plano no se incluyen en los errores ni en los registros.
 
-## Implemented backend (`src-tauri/`)
+## Backend implementado (`src-tauri/`)
 
-- Fixed book ids `sombra`, `virtud`, `superyo`; default names `Mi Sombra`,
-  `Mi Virtud`, `Mi Super Yo`; rename trims and validates non-empty names up to
-  60 characters.
-- **S2** — `pauseSeconds` is an integer from 1 to 30 (default 30), durable per
-  account. `stash` durably appends encrypted hidden-draft fragments per book
-  and account, keyed by `fragmentId` (idempotent; first committed content
-  wins). The frontend owns the silent adjustable timer and the blanking of the
-  sheet; the backend owns durability. Drafts survive restart and are only
-  cleared after a durable seal.
-- **S3** — `seal_now` atomically appends the final fragment, persists the
-  combined immutable entry (durable create-only write with fsync), then
-  durably clears the book draft to an encrypted tombstone and resolves `{}`
-  without closing the application. Failure rejects and leaves the draft
-  intact. The frontend then clears its editor, returns to the reader and loads
-  the entries with the newest sealed sheet selected; the sealed sheet is shown
-  read-only (`vuelve a la lectura`). Repeating the same `bookId` + `fragmentId`
-  never duplicates an entry. `list_entries` returns chronological entries with
-  ISO-8601 `createdAt`; there is no update/delete action for entries.
-  `seal_now` combines non-blank fragments per field with `"\n\n"`, storing
-  `Sin anotar.` when one side is empty (matches the visual source).
-- **S4** — Firebase Auth REST (email/password, in-memory ID/refresh tokens) and
-  Firestore REST sync. The UID always comes from the verified Firebase session,
-  never from caller payload. Every local record and every Firestore document
-  payload is encrypted before it leaves the client. The recovery key is user
-  owned, returned once by `create_key`, never stored on disk or sent to
-  Firebase, and verifies/unlocks the vault independently of Firebase account
-  recovery.
-- Tauri window configuration enables `app.withGlobalTauri` so the frontend
-  bridge can call `window.__TAURI__.core.invoke('journal', ...)` exactly as
-  documented in `web/bridge.md`. The app also sets a restrictive local-only
-  CSP: local `'self'` scripts/styles/fonts, `data:` images only, no external
-  origins and no `unsafe-inline`/`unsafe-eval`; `connect-src` is limited to
-  Tauri IPC (`ipc: http://ipc.localhost`). The webview makes no network calls;
-  Firebase Auth/Firestore networking happens in native Rust.
-- Local-first storage under the platform app data directory:
-  `accounts/<uid>/meta.enc`, `accounts/<uid>/drafts/<bookId>.enc`,
-  `accounts/<uid>/entries/<bookId>/<entryId>.enc`. Writes use private file
-  permissions where supported, temp file + fsync + atomic rename for
-  replaceable records, and temp file + fsync + atomic hard-link create-new for
-  immutable entries.
+- Identificadores fijos de libros: `sombra`, `virtud`, `superyo`; nombres predeterminados: `Mi Sombra`, `Mi Virtud`, `Mi Super Yo`. Al renombrarlos se eliminan los espacios de los extremos y se validan nombres no vacíos de hasta 60 caracteres.
+- **S2** — `pauseSeconds` es un entero de 1 a 30 (30 por defecto), persistente por cuenta. `stash` agrega de forma duradera fragmentos cifrados del borrador oculto por libro y cuenta, identificados mediante `fragmentId` (operación idempotente: prevalece el primer contenido guardado). El frontend gestiona el temporizador silencioso ajustable y el vaciado visual de la hoja; el backend garantiza la persistencia. Los borradores sobreviven a los reinicios y solo se limpian después de un sellado duradero.
+- **S3** — `seal_now` agrega atómicamente el fragmento final, guarda la entrada inmutable combinada (escritura duradera de solo creación con `fsync`), limpia de forma persistente el borrador del libro mediante un marcador de eliminación cifrado y devuelve `{}` sin cerrar la aplicación. Si falla, devuelve un error y conserva el borrador intacto. El frontend limpia el editor, regresa al lector y carga las entradas seleccionando la hoja sellada más reciente, que se muestra en modo de solo lectura (`vuelve a la lectura`). Repetir la misma combinación de `bookId` y `fragmentId` nunca duplica una entrada. `list_entries` devuelve las entradas en orden cronológico con `createdAt` en formato ISO-8601; no existe una acción para actualizar o eliminar entradas. `seal_now` combina los fragmentos no vacíos de cada campo con `"\n\n"` y guarda `Sin anotar.` cuando uno de los lados está vacío (de acuerdo con la referencia visual).
+- **S4** — Firebase Auth REST (correo electrónico y contraseña, tokens de identidad y renovación en memoria) y sincronización mediante Firestore REST. El UID siempre proviene de la sesión verificada de Firebase, nunca de los datos enviados por el solicitante. Cada registro local y cada `payload` de Firestore se cifra en el cliente. La clave de recuperación pertenece al usuario, se devuelve una sola vez mediante `create_key`, nunca se guarda en disco ni se envía a Firebase por parte de la aplicación, y permite verificar y desbloquear la bóveda independientemente de la recuperación de la cuenta de Firebase.
+- La configuración de la ventana de Tauri habilita `app.withGlobalTauri` para que el puente del frontend pueda llamar a `window.__TAURI__.core.invoke('journal', ...)` tal como se documenta en `web/bridge.md`. La aplicación establece una política de seguridad de contenido (CSP) restrictiva y exclusivamente local: scripts, estilos y fuentes locales (`'self'`), imágenes únicamente `data:`, sin orígenes externos ni `unsafe-inline` o `unsafe-eval`. `connect-src` se limita al IPC de Tauri (`ipc: http://ipc.localhost`). La vista web no realiza solicitudes de red; las comunicaciones con Firebase Auth y Firestore se realizan desde Rust nativo.
+- Almacenamiento con prioridad local en el directorio de datos de la aplicación de cada plataforma: `accounts/<uid>/meta.enc`, `accounts/<uid>/drafts/<bookId>.enc`, `accounts/<uid>/entries/<bookId>/<entryId>.enc`. Las escrituras utilizan permisos privados cuando la plataforma lo admite, archivo temporal + `fsync` + renombrado atómico para registros reemplazables, y archivo temporal + `fsync` + creación atómica mediante enlace duro para entradas inmutables nuevas.
 
-### Optional local sign-in and recovery preferences
+### Preferencias locales opcionales de inicio de sesión y recuperación
 
-`preferences.json` beside `accounts/` can hold the last opted-in email and a recovery file path per authenticated UID. These preferences are local, not synced or encrypted (private mode `0600` on Unix). Never put a secret in the filename. Choosing a file explicitly opts into remembering both the email and path. No password, session, token, file content or key is saved by this feature. The independent export the user chose to download **does** contain the key; protect it.
+`preferences.json`, junto a `accounts/`, puede guardar el último correo electrónico cuyo almacenamiento autorizó el usuario y la ruta de un archivo de recuperación por UID autenticado. Estas preferencias son locales, no se sincronizan ni se cifran (permisos privados `0600` en Unix). Nunca incluyas un secreto en el nombre del archivo. Seleccionar un archivo implica autorizar explícitamente que se recuerden tanto el correo como la ruta. Esta función no guarda contraseñas, sesiones, tokens, contenido del archivo ni claves. El archivo de exportación independiente que el usuario eligió descargar **sí** contiene la clave; protegelo.
 
-On Linux the native picker uses `/usr/bin/zenity`. If unavailable, manual unlock remains available. Only **Confirmar y desbloquear** opens the file, accepting regular UTF-8 text up to 64 KiB with one recovery code on its own line; on Unix select the file itself, not a symlink. Reselecting, cancelling or forgetting never overwrites the journal or deletes the export. See [Guía de uso](docs/uso.md#entrar-sin-volver-a-escribir-el-código-largo).
+En Linux, el selector nativo utiliza `/usr/bin/zenity`. Si no está disponible, sigue siendo posible desbloquear manualmente. Solo **Confirmar y desbloquear** abre el archivo, aceptando archivos regulares de texto UTF-8 de hasta 64 KiB con un código de recuperación en una línea propia; en Unix, seleccioná el archivo mismo, no un enlace simbólico. Volver a seleccionar, cancelar u olvidar nunca sobrescribe el diario ni elimina la exportación. Consultá la [Guía de uso](docs/uso.md#entrar-sin-volver-a-escribir-el-código-largo).
 
-### Cryptography and audited libraries
+### Criptografía y bibliotecas auditadas
 
-- Rust `ring` 0.17 is the only cryptographic primitive provider: AES-256-GCM
-  AEAD, HKDF-SHA256, SHA-256 and the OS CSPRNG (`SystemRandom`). It is the
-  established/audited BoringSSL-backed implementation used instead of
-  hand-written crypto.
-- Recovery key: 32 random bytes (256-bit entropy) encoded as
-  `epk1_<base64url-no-pad>`. Because it is generated full-entropy, a password
-  KDF is unnecessary; the vault key is derived with HKDF-SHA256 using a domain
-  salt binding the account UID (`el-portico:kdf-salt:v1:<uid>`).
-- Every envelope uses a fresh 96-bit nonce and AAD binding
-  `el-portico:v1:<uid>:<kind>[:<bookId>[:<entryId>]]`. Moving a file between
-  accounts, books or records fails GCM authentication. The derived key is kept
-  only in memory while unlocked and zeroed on drop.
-- HTTP/TLS uses the `reqwest` blocking client with rustls (no native OpenSSL
-  dependency); JSON/base64/serde handle encoding only. No JavaScript Firebase
-  SDK and no Firebase Analytics are used.
+- `ring` 0.17 de Rust es el único proveedor de primitivas criptográficas: cifrado autenticado AEAD AES-256-GCM, HKDF-SHA256, SHA-256 y el generador criptográficamente seguro del sistema operativo (CSPRNG, `SystemRandom`). Se utiliza esta implementación establecida y auditada, respaldada por BoringSSL, en lugar de criptografía escrita manualmente.
+- Clave de recuperación: 32 bytes aleatorios (256 bits de entropía), codificados como `epk1_<base64url-no-pad>`. Al generarse con entropía completa, no se necesita una función de derivación de claves basada en contraseñas. La clave de la bóveda se deriva mediante HKDF-SHA256 con una sal de dominio vinculada al UID de la cuenta (`el-portico:kdf-salt:v1:<uid>`).
+- Cada envoltorio cifrado utiliza un nonce nuevo de 96 bits y datos adicionales autenticados (AAD) vinculados a `el-portico:v1:<uid>:<kind>[:<bookId>[:<entryId>]]`. Mover un archivo entre cuentas, libros o registros provoca un fallo de autenticación GCM. La clave derivada se mantiene únicamente en memoria mientras la bóveda está desbloqueada y se sobrescribe con ceros al liberarla.
+- HTTP/TLS utiliza el cliente bloqueante `reqwest` con rustls (sin dependencia nativa de OpenSSL). JSON, base64 y serde solo se encargan de la codificación. No se utiliza el SDK de Firebase para JavaScript ni Firebase Analytics.
 
-### Recovery key constraints (read before relying on recovery)
+#### Formato de los registros cifrados
 
-- The user's independent copy of the recovery key is the only way to decrypt
-  local or cloud ciphertext. Firebase email/password recovery, the project
-  owner, and an administrator **cannot** decrypt or reset it.
-- `create_key` refuses to run if the local account has any existing encrypted
-  files or if the remote profile document already exists (an existing account
-  never silently gets a replacement key). It saves the encrypted local meta and
-  claims the profile/encrypted meta before returning the key.
-- If the application crashes or closes after `create_key` persisted the key but
-  before the user copies/downloads it, the existing journal is deliberately
-  **not** overwritten or reset. The user then needs a previously saved copy of
-  the recovery key; there is no administrative bypass. Do not claim an account
-  is recoverable without that independent copy.
-- Wrong keys are rejected without changing local or remote records. There is no
-  key rotation in this version.
+Ejemplo de envoltorio JSON cifrado proporcionado para documentar el formato:
 
-### Bundled public Firebase client configuration
+```json
+{
+  "v": 1,
+  "alg": "AES-256-GCM",
+  "nonce": "7c-S8-_cMhI9vUA3",
+  "ciphertext": "ahAYzLjXuB7-0dUlfRDU1MquhNXo6E2URRrreQ1ydGPMATqZXRNDAHhP_-XPOsQlFbtn-4JmR5IAv2iEzD0IXL-e6t-nTXep51adn3PlI48HGcZt35ZbjQ_rpQcb6gIojVW2MXP0Y4Gnkeb1Adqvj_jnqqJnWHvjBg2-JQXO91hACMrIKwst6x_AYncJb306tkfQ0l4_iVRoXpM_mXCOHNuc4WvzncEi1XHk1fBQMPO0oHhc2mxK1bpxAADxDBEMLUyAu-Uwz1DJS4aekUIzT9qNx9oQ"
+}
+```
 
-The distributed client defaults to the public Firebase web client config (no
-`.env` file, no private/admin credentials):
-
-- project id: `el-portico-e82a0`
-- public web API key: `AIzaSyDqrR3nEThWUfLL742KjVL-UxFxQ92UCr8`
-
-This is a public web client identifier, not an admin secret; Firestore security
-rules still enforce per-user access and all journal payloads are client-side
-encrypted. Environment variables override the defaults for isolated tests and
-emulators. When an override is present, no production endpoint is contacted by
-tests: the Rust tests inject an in-memory `HttpTransport` or a localhost
-one-shot test server, and the rules tests use Firebase emulators only.
-
-| Variable | Purpose |
+| Campo | Descripción |
 | --- | --- |
-| `EL_PORTICO_FIREBASE_PROJECT_ID` | Override project id |
-| `EL_PORTICO_FIREBASE_API_KEY` | Override public web API key |
-| `EL_PORTICO_FIREBASE_AUTH_BASE_URL` | Override Identity Toolkit base URL (e.g. mock server) |
-| `EL_PORTICO_FIREBASE_TOKEN_URL` | Override secure token refresh URL |
-| `EL_PORTICO_FIRESTORE_BASE_URL` | Override Firestore REST base URL |
-| `EL_PORTICO_FIREBASE_AUTH_EMULATOR_HOST` | e.g. `127.0.0.1:9099`; maps Auth/token URLs to localhost |
-| `EL_PORTICO_FIRESTORE_EMULATOR_HOST` | e.g. `127.0.0.1:8080`; maps Firestore REST to `http://host/v1` |
+| `v` | Versión del formato del envoltorio cifrado. |
+| `alg` | Identificador del algoritmo de cifrado autenticado AES-256-GCM. |
+| `nonce` | Valor de 96 bits, representado en Base64 URL-safe en el ejemplo. Debe ser único para cada operación de cifrado con la misma clave. |
+| `ciphertext` | Representación codificada del contenido cifrado. AES-GCM también autentica los datos mediante una etiqueta de autenticación. |
 
-### Firestore schema and rules (`firebase/`)
+El nonce no es una clave secreta. El envoltorio no contiene la clave de recuperación. Para descifrar y autenticar el contenido se necesitan la clave correspondiente y los AAD correctos. El ejemplo ilustra el formato; no constituye un vector de prueba verificado.
 
-Per-user documents only; every non-profile document has a single `payload`
-string field containing a client-side AES-256-GCM envelope:
+### Restricciones de la clave de recuperación (leer antes de depender de la recuperación)
 
-- `users/{uid}` — create-only profile `{ schema: 1 }` (no key material)
-- `users/{uid}/sealed_meta/main` — encrypted meta (book names, pause)
-- `users/{uid}/encrypted_drafts/{bookId}` — encrypted draft or clear tombstone
-- `users/{uid}/encrypted_entries/{bookId}__{entryId}` — immutable encrypted entry
+- La copia independiente de la clave de recuperación del usuario es la única forma de descifrar los datos cifrados locales o en la nube. La recuperación del correo o contraseña de Firebase, el propietario del proyecto y un administrador **no pueden** descifrar los datos ni restablecer esa clave.
+- `create_key` se niega a ejecutarse si la cuenta local ya contiene archivos cifrados o si existe el documento remoto del perfil (una cuenta existente nunca recibe silenciosamente una clave de reemplazo). Guarda los metadatos locales cifrados y establece el perfil y los metadatos cifrados antes de devolver la clave.
+- Si la aplicación falla o se cierra después de que `create_key` haya persistido los registros asociados a la clave, pero antes de que el usuario la copie o descargue, el diario existente deliberadamente **no** se sobrescribe ni se restablece. El usuario necesitará una copia de la clave de recuperación guardada previamente; no existe una vía administrativa alternativa. No se debe afirmar que una cuenta es recuperable sin esa copia independiente.
+- Las claves incorrectas se rechazan sin modificar los registros locales o remotos. Esta versión no admite rotación de claves.
 
-`firebase/firestore.rules` allows only the authenticated owner, validates
-`payload` shape/size, restricts book ids/entry id pattern, denies profile
-update/delete, denies entry update/delete (immutable) and denies deletes for
-meta/drafts. Unknown paths and unauthenticated requests are denied. Privileged
-Firebase Admin SDK reads bypass rules, which is why confidentiality relies on
-client-side encryption: Firestore only contains ciphertext plus UID/path/timing
-metadata.
+### Configuración pública del cliente Firebase incluida
 
-### Sync and gapped offline behavior
+El cliente distribuido utiliza por defecto la configuración pública del cliente web de Firebase (sin archivo `.env` ni credenciales privadas o administrativas):
 
-- `sync` is explicit and opportunistic; the frontend may call it after unlock.
-  It requires an unlocked account. Tokens are refreshed with the refresh-token
-  endpoint when close to expiry.
-- Meta and drafts are last-write-wins by encrypted `updated_at`; cleared drafts
-  are tombstones so a seal propagates without resurrecting old drafts. Entries
-  are create-only both locally and remotely (Firestore `documents.createDocument`
-  returns 409 if the document already exists, and the rules deny entry updates
-  and deletes); existing sealed entries are never overwritten. If two devices sealed the same entry id with different
-  content, local immutable entries are preserved and remote existing is left
-  untouched (no merge/overwrite).
-- After a successful sign-in + local unlock, local operations (`stash`, `seal_now`,
-  `has_draft`, `list_entries`, `set_pause`, `rename_book`) make no network calls.
-  Local unlock and decryption do not require Firestore. `sync` failures report
-  `network_error`/`firestore_error` and never delete local data; retry later.
-- **Known gaps:** Firebase Auth tokens are memory-only by design, so restarting
-  the app requires network access to sign in again (offline restart cannot
-  authenticate). On a brand-new device with no local meta, `unlock` reads the
-  encrypted meta from Firestore once to verify the user key and load account
-  preferences; it uses only the user key to decrypt and never sends key
-  material. There is no offline queue indicator, no key rotation, and no
-  server-side recovery.
+- Identificador del proyecto: `el-portico-e82a0`
+- Clave pública de API web: `AIzaSyDqrR3nEThWUfLL742KjVL-UxFxQ92UCr8`
 
-## Environment setup (project-local toolchain, no global installs)
+Se trata de un identificador público del cliente web, no de un secreto administrativo. Las reglas de seguridad de Firestore siguen aplicando el acceso por usuario y todos los `payload` del diario se cifran del lado del cliente. Las variables de entorno permiten reemplazar los valores predeterminados para pruebas aisladas y emuladores. Cuando se configura un reemplazo, las pruebas no contactan ningún endpoint de producción: las pruebas de Rust inyectan un `HttpTransport` en memoria o un servidor de prueba local de un solo uso, y las pruebas de reglas utilizan exclusivamente emuladores de Firebase.
 
-The development environment provides Rust under `el-portico/.toolchain` (ignored
-by git). Use it from the project without installing anything globally or
-outside the repo/temp:
+| Variable | Propósito |
+| --- | --- |
+| `EL_PORTICO_FIREBASE_PROJECT_ID` | Reemplazar el identificador del proyecto. |
+| `EL_PORTICO_FIREBASE_API_KEY` | Reemplazar la clave pública de API web. |
+| `EL_PORTICO_FIREBASE_AUTH_BASE_URL` | Reemplazar la URL base de Identity Toolkit (por ejemplo, un servidor simulado). |
+| `EL_PORTICO_FIREBASE_TOKEN_URL` | Reemplazar la URL de renovación segura de tokens. |
+| `EL_PORTICO_FIRESTORE_BASE_URL` | Reemplazar la URL base de Firestore REST. |
+| `EL_PORTICO_FIREBASE_AUTH_EMULATOR_HOST` | Por ejemplo, `127.0.0.1:9099`; dirige las URL de autenticación y tokens a localhost. |
+| `EL_PORTICO_FIRESTORE_EMULATOR_HOST` | Por ejemplo, `127.0.0.1:8080`; dirige Firestore REST a `http://host/v1`. |
+
+### Esquema y reglas de Firestore (`firebase/`)
+
+Solo existen documentos por usuario. Cada documento que no sea el perfil contiene un único campo de texto `payload` con un envoltorio AES-256-GCM cifrado del lado del cliente:
+
+- `users/{uid}` — perfil de solo creación `{ schema: 1 }` (sin material criptográfico de clave).
+- `users/{uid}/sealed_meta/main` — metadatos cifrados (nombres de libros y pausa).
+- `users/{uid}/encrypted_drafts/{bookId}` — borrador cifrado o marcador de borrado del borrador.
+- `users/{uid}/encrypted_entries/{bookId}__{entryId}` — entrada cifrada inmutable.
+
+`firebase/firestore.rules` permite el acceso únicamente al propietario autenticado, valida la estructura y el tamaño de `payload`, restringe los identificadores de libros y el patrón de identificadores de entradas, deniega la actualización y eliminación del perfil y de las entradas (inmutables), y deniega la eliminación de metadatos y borradores. Se rechazan las rutas desconocidas y las solicitudes no autenticadas. Las lecturas privilegiadas mediante Firebase Admin SDK eluden las reglas, por lo que la confidencialidad depende del cifrado del lado del cliente: Firestore solo contiene texto cifrado y metadatos de UID, rutas y tiempos.
+
+### Sincronización y limitaciones del funcionamiento sin conexión
+
+- `sync` es explícito y oportunista; el frontend puede invocarlo después del desbloqueo. Requiere una cuenta desbloqueada. Los tokens se renuevan mediante el endpoint de renovación cuando están próximos a caducar.
+- En los metadatos y borradores prevalece la última escritura según el campo cifrado `updated_at`. Los borradores limpiados se representan mediante marcadores de eliminación, de modo que un sellado se propaga sin restaurar borradores antiguos. Las entradas son de solo creación tanto local como remotamente (`documents.createDocument` de Firestore devuelve 409 si el documento ya existe, y las reglas deniegan actualizaciones y eliminaciones de entradas). Las entradas selladas existentes nunca se sobrescriben. Si dos dispositivos sellan el mismo identificador de entrada con contenido diferente, las entradas locales inmutables se conservan y la entrada remota existente permanece intacta (sin fusión ni sobrescritura).
+- Tras iniciar sesión y desbloquear localmente con éxito, las operaciones locales (`stash`, `seal_now`, `has_draft`, `list_entries`, `set_pause`, `rename_book`) no realizan solicitudes de red. El desbloqueo local y el descifrado no requieren Firestore. Los fallos de `sync` devuelven `network_error` o `firestore_error` y nunca eliminan datos locales; se puede reintentar más adelante.
+- **Limitaciones conocidas:** por diseño, los tokens de Firebase Auth se mantienen únicamente en memoria, por lo que reiniciar la aplicación requiere acceso a la red para volver a iniciar sesión (no es posible autenticarse tras un reinicio sin conexión). En un dispositivo nuevo sin metadatos locales, `unlock` lee una vez los metadatos cifrados de Firestore para verificar la clave del usuario y cargar las preferencias de la cuenta; utiliza únicamente la clave del usuario para descifrar y nunca transmite material criptográfico de clave. No existe un indicador de cola de sincronización sin conexión, rotación de claves ni recuperación del lado del servidor.
+
+## Configuración del entorno (herramientas locales al proyecto, sin instalaciones globales)
+
+El entorno de desarrollo proporciona Rust en `el-portico/.toolchain` (ignorado por Git). Utilizalo desde el proyecto sin instalar nada globalmente ni fuera del repositorio o del directorio temporal:
 
 ```bash
 cd el-portico
@@ -183,7 +114,7 @@ export PATH="$PWD/.toolchain/cargo/bin:$PATH"
 cargo --version
 ```
 
-For isolated emulator runs, set overrides inline (never commit `.env` files):
+Para ejecuciones aisladas con emuladores, configurá los reemplazos en línea (nunca incluyas archivos `.env` en los commits):
 
 ```bash
 EL_PORTICO_FIREBASE_PROJECT_ID=demo-el-portico \
@@ -193,45 +124,36 @@ EL_PORTICO_FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 \
 cargo test --test backend
 ```
 
-## Test paths
+## Ejecución de pruebas
 
-Run from `el-portico/src-tauri` with the project-local toolchain env above:
+Ejecutá desde `el-portico/src-tauri` con el entorno de herramientas locales al proyecto configurado anteriormente:
 
 ```bash
-cargo test                       # all Rust suites, including remember_file and local_mock_seal_read
-cargo test --test backend        # S2-S4 backend behavior, crypto, storage, sync, account isolation, races
-cargo test --test http_transport # production reqwest/rustls JSON + form transport against localhost
-cargo test --test config         # withGlobalTauri + restrictive local-only CSP with Tauri IPC
-cargo check --all-targets        # lib, Tauri binary, tests
-cargo build                      # native binary with embedded web assets
+cargo test                       # Todas las suites de Rust, incluidas remember_file y local_mock_seal_read
+cargo test --test backend        # Comportamiento S2-S4, criptografía, almacenamiento, sincronización, aislamiento de cuentas y condiciones de carrera
+cargo test --test http_transport # Transporte JSON y formularios con reqwest/rustls de producción contra localhost
+cargo test --test config         # withGlobalTauri y CSP restrictiva exclusivamente local con IPC de Tauri
+cargo check --all-targets        # Biblioteca, binario de Tauri y pruebas
+cargo build                      # Binario nativo con recursos web integrados
 ```
 
-Behavior tests use fake transports and temporary directories under the system
-temp dir (cleaned up on teardown); they never contact the bundled production
-project or real Firebase.
+Las pruebas de comportamiento utilizan transportes simulados y directorios temporales dentro del directorio temporal del sistema (se limpian al finalizar las pruebas). Nunca contactan el proyecto de producción incluido ni Firebase real.
 
-### Firestore rules tests (`firebase/`)
+### Pruebas de reglas de Firestore (`firebase/`)
 
-Rules tests use the Firebase Emulator Suite only; no deployment is involved:
+Las pruebas de reglas utilizan exclusivamente Firebase Emulator Suite; no implican ningún despliegue:
 
 ```bash
 cd el-portico/firebase
-npm install --no-fund --no-audit   # local node_modules only (ignored); no global install
+npm install --no-fund --no-audit   # Solo node_modules local (ignorado); sin instalación global
 firebase emulators:exec --only firestore --project demo-el-portico \
   "node test/firestore.rules.test.js"
 ```
 
-`firebase/test/firestore.rules.test.js` covers owner access, cross-user and
-anonymous denial, profile schema/update/delete denial, payload-only validation,
-valid book ids, immutable entries (no update/delete) and unknown-path denial.
-The Rust test suite does not require the emulator; rules tests require Java and
-the local npm dev dependencies declared in `firebase/package.json`.
+`firebase/test/firestore.rules.test.js` cubre el acceso del propietario, la denegación de acceso entre usuarios y de usuarios anónimos, la validación del esquema del perfil y la denegación de su actualización y eliminación, la validación de documentos que solo contienen `payload`, los identificadores válidos de libros, las entradas inmutables (sin actualización ni eliminación) y la denegación de rutas desconocidas. La suite de pruebas de Rust no requiere el emulador; las pruebas de reglas requieren Java y las dependencias locales de desarrollo de npm declaradas en `firebase/package.json`.
 
-## Deployment and credential boundaries
+## Despliegue y límites de las credenciales
 
-Nothing is deployed by this repository setup. Do not deploy Firestore rules,
-functions or hosting without explicit authorization. No private keys, service
-account credentials, admin SDK credentials or `.env` files belong in this repo.
-The bundled API key is the public Firebase web client key and must not be
-confused with admin credentials; keep Firebase security rules deployed/updated
-only through an authorized release process.
+Esta configuración del repositorio no despliega nada. No se deben desplegar reglas de Firestore, funciones ni hosting sin autorización explícita. Las claves privadas, las credenciales de cuentas de servicio, las credenciales de Admin SDK y los archivos `.env` no deben formar parte de este repositorio.
+
+La clave de API incluida es la clave pública del cliente web de Firebase y no debe confundirse con credenciales administrativas. Las reglas de seguridad de Firebase deben desplegarse y actualizarse únicamente mediante un proceso de publicación autorizado.
